@@ -284,9 +284,10 @@ bool DX12Renderer::endFrame(bool vsync)
 
 bool DX12Renderer::moveToNextFrame()
 {
-    UINT64 value = ++m_fenceValues[m_frameIndex];
+    const UINT64 value = m_nextFenceValue++;
     HRESULT hr = m_commandQueue->Signal(m_fence.Get(), value);
     if(FAILED(hr)) { setError("Fence Signal failed"); return false; }
+    m_fenceValues[m_frameIndex] = value;
 
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
     if(m_fence->GetCompletedValue() < m_fenceValues[m_frameIndex])
@@ -301,7 +302,7 @@ bool DX12Renderer::moveToNextFrame()
 void DX12Renderer::waitForGpu()
 {
     if(!m_commandQueue || !m_fence || !m_fenceEvent) return;
-    UINT64 value = ++m_fenceValues[m_frameIndex];
+    const UINT64 value = m_nextFenceValue++;
     if(SUCCEEDED(m_commandQueue->Signal(m_fence.Get(), value)) &&
        SUCCEEDED(m_fence->SetEventOnCompletion(value, m_fenceEvent)))
         WaitForSingleObject(m_fenceEvent, INFINITE);
@@ -331,6 +332,7 @@ void DX12Renderer::shutdown()
     m_width = 0;
     m_height = 0;
     m_fenceValues[0] = m_fenceValues[1] = 0;
+    m_nextFenceValue = 1;
     m_rtvDescriptorSize = 0;
     m_dsvDescriptorSize = 0;
     m_shaderVisibleDescriptorSize = 0;
