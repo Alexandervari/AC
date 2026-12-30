@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include <cstdint>
+#include <vector>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -62,6 +63,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pipelineState;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_vertexBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_indexBuffer;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_uploadResources;
     D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
     D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
 
