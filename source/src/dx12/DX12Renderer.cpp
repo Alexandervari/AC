@@ -218,7 +218,19 @@ bool DX12Renderer::createGraphicsPipeline()
         "struct VSInput { float3 position : POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
         "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
         "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; o.texcoord=input.texcoord; o.normal=input.normal; return o; }"
-        "float4 PSMain(PSInput input) : SV_TARGET { float4 texel; if(samplerIndex==0) texel=worldTexture.Sample(bilinearWrap,input.texcoord); else if(samplerIndex==1) texel=worldTexture.Sample(trilinearWrap,input.texcoord); else if(samplerIndex==2) texel=worldTexture.Sample(anisotropicWrap,input.texcoord); else if(samplerIndex==3) texel=worldTexture.Sample(bilinearClamp,input.texcoord); else if(samplerIndex==4) texel=worldTexture.Sample(trilinearClamp,input.texcoord); else texel=worldTexture.Sample(anisotropicClamp,input.texcoord); float3 n=normalize(input.normal); float diffuse=saturate(dot(n,normalize(-lightDirection.xyz))); float3 lighting=ambientColor.rgb+lightColor.rgb*diffuse; return float4(input.color.rgb*texel.rgb*lighting,input.color.a*texel.a); }";
+        "float3 FresnelSchlick(float cosTheta,float3 f0) { return f0+(1.0f-f0)*pow(saturate(1.0f-cosTheta),5.0f); }"
+        "float DistributionGGX(float3 n,float3 h,float roughness) { float a=roughness*roughness; float a2=a*a; float nh=max(dot(n,h),0.0f); float nh2=nh*nh; float d=nh2*(a2-1.0f)+1.0f; return a2/max(3.14159265f*d*d,0.0001f); }"
+        "float GeometrySchlickGGX(float nv,float roughness) { float r=roughness+1.0f; float k=(r*r)/8.0f; return nv/max(nv*(1.0f-k)+k,0.0001f); }"
+        "float GeometrySmith(float3 n,float3 v,float3 l,float roughness) { return GeometrySchlickGGX(max(dot(n,v),0.0f),roughness)*GeometrySchlickGGX(max(dot(n,l),0.0f),roughness); }"
+        "float4 PSMain(PSInput input) : SV_TARGET {"
+        "float4 texel; if(samplerIndex==0) texel=worldTexture.Sample(bilinearWrap,input.texcoord); else if(samplerIndex==1) texel=worldTexture.Sample(trilinearWrap,input.texcoord); else if(samplerIndex==2) texel=worldTexture.Sample(anisotropicWrap,input.texcoord); else if(samplerIndex==3) texel=worldTexture.Sample(bilinearClamp,input.texcoord); else if(samplerIndex==4) texel=worldTexture.Sample(trilinearClamp,input.texcoord); else texel=worldTexture.Sample(anisotropicClamp,input.texcoord);"
+        "float3 albedo=pow(saturate(texel.rgb*input.color.rgb),2.2f); float3 n=normalize(input.normal); float3 l=normalize(-lightDirection.xyz); float3 v=float3(0.0f,0.0f,1.0f); float3 h=normalize(v+l);"
+        "float roughness=clamp(lightColor.a,0.045f,1.0f); float metallic=saturate(ambientColor.a); float3 f0=lerp(float3(0.04f,0.04f,0.04f),albedo,metallic);"
+        "float ndl=max(dot(n,l),0.0f); float ndv=max(dot(n,v),0.001f); float3 f=FresnelSchlick(max(dot(h,v),0.0f),f0);"
+        "float d=DistributionGGX(n,h,roughness); float g=GeometrySmith(n,v,l,roughness); float3 specular=(d*g*f)/max(4.0f*ndv*max(dot(n,l),0.001f),0.001f);"
+        "float3 kd=(1.0f-f)*(1.0f-metallic); float3 radiance=lightColor.rgb; float3 direct=(kd*albedo/3.14159265f+specular)*radiance*ndl;"
+        "float3 ambient=ambientColor.rgb*albedo*(1.0f-metallic); float3 color=ambient+direct; color=color/(color+1.0f); color=pow(saturate(color),1.0f/2.2f);"
+        "return float4(color,input.color.a*texel.a); }";
 
     ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
     HRESULT hr = D3DCompile(shaderSource, strlen(shaderSource), "DX12EmbeddedTriangle.hlsl",
@@ -653,9 +665,11 @@ bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount
     cameraConstants[20] = 0.85f;
     cameraConstants[21] = 0.82f;
     cameraConstants[22] = 0.78f;
+    cameraConstants[23] = 0.72f;
     cameraConstants[24] = 0.28f;
     cameraConstants[25] = 0.30f;
     cameraConstants[26] = 0.34f;
+    cameraConstants[27] = 0.0f;
     memcpy(m_frameCameraMapped[m_frameIndex], cameraConstants, sizeof(cameraConstants));
 
     UINT descriptorIndex = 0;
