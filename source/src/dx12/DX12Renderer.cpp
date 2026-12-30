@@ -501,8 +501,8 @@ bool DX12Renderer::ensureTextureUploaded(uint32_t textureId, UINT& descriptorInd
     while(texture.mipmap && (mipWidths.back() > 1 || mipHeights.back() > 1))
     {
         const uint32_t sourceWidth = mipWidths.back(), sourceHeight = mipHeights.back();
-        const uint32_t nextWidth = std::max(1u, sourceWidth / 2);
-        const uint32_t nextHeight = std::max(1u, sourceHeight / 2);
+        const uint32_t nextWidth = sourceWidth > 1 ? sourceWidth / 2 : 1;
+        const uint32_t nextHeight = sourceHeight > 1 ? sourceHeight / 2 : 1;
         std::vector<uint8_t> nextPixels(static_cast<size_t>(nextWidth) * nextHeight * 4);
         const std::vector<uint8_t>& previous = mipPixels.back();
         for(uint32_t y = 0; y < nextHeight; ++y)
@@ -513,8 +513,10 @@ bool DX12Renderer::ensureTextureUploaded(uint32_t textureId, UINT& descriptorInd
                     for(uint32_t oy = 0; oy < 2; ++oy)
                         for(uint32_t ox = 0; ox < 2; ++ox)
                         {
-                            const uint32_t sx = std::min(sourceWidth - 1, x * 2 + ox);
-                            const uint32_t sy = std::min(sourceHeight - 1, y * 2 + oy);
+                            const uint32_t candidateX = x * 2 + ox;
+                            const uint32_t sx = candidateX < sourceWidth ? candidateX : sourceWidth - 1;
+                            const uint32_t candidateY = y * 2 + oy;
+                            const uint32_t sy = candidateY < sourceHeight ? candidateY : sourceHeight - 1;
                             sum += previous[(static_cast<size_t>(sy) * sourceWidth + sx) * 4 + channel];
                         }
                     nextPixels[(static_cast<size_t>(y) * nextWidth + x) * 4 + channel] =
