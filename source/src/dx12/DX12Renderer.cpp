@@ -33,6 +33,8 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
         return false;
     }
 
+    m_width = width;
+    m_height = height;
     if(!createDevice() || !createCommandObjects() ||
        !createSwapChain(window, width, height) ||
        !createRenderTargets() || !createDepthStencil())
@@ -42,8 +44,6 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
     }
 
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
-    m_width = width;
-    m_height = height;
     m_initialized = true;
     setError("Success");
     return true;
@@ -248,6 +248,8 @@ bool DX12Renderer::beginFrame(float red, float green, float blue, float alpha)
     D3D12_RECT scissor = { 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
     m_commandList->RSSetViewports(1, &viewport);
     m_commandList->RSSetScissorRects(1, &scissor);
+    ID3D12DescriptorHeap* descriptorHeaps[] = { m_shaderVisibleHeap.Get() };
+    m_commandList->SetDescriptorHeaps(1, descriptorHeaps);
     m_commandList->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 
     const float clearColor[] = { red, green, blue, alpha };
