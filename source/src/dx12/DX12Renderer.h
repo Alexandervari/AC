@@ -22,6 +22,8 @@ struct DX12Material
     float roughness = 0.8f;
     float metallic = 0.0f;
     float ambientOcclusion = 1.0f;
+    uint32_t normalTextureId = 0;
+    uint32_t ormTextureId = 0;
 };
 
 class DX12Renderer {
@@ -72,6 +74,8 @@ private:
 
     static constexpr UINT FrameCount = 2;
     static constexpr UINT ShaderVisibleDescriptorCount = 1024;
+    static constexpr uint32_t FallbackNormalTextureId = UINT_MAX - 1;
+    static constexpr uint32_t FallbackOrmTextureId = UINT_MAX - 2;
     static constexpr UINT64 GeometryVertexCapacity = 4 * 1024 * 1024;
     static constexpr UINT64 GeometryIndexCapacity = 2 * 1024 * 1024;
 

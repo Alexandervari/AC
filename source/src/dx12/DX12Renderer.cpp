@@ -49,8 +49,12 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
         return false;
     }
 
-    const uint32_t whitePixel = 0xFFFFFFFFu;
-    registerTexture(0, &whitePixel, 1, 1, 4, false, false);
+    const uint8_t whitePixel[4] = { 255, 255, 255, 255 };
+    const uint8_t flatNormalPixel[4] = { 128, 128, 255, 255 };
+    const uint8_t defaultOrmPixel[4] = { 255, 255, 0, 255 };
+    registerTexture(0, whitePixel, 1, 1, 4, false, false);
+    registerTexture(FallbackNormalTextureId, flatNormalPixel, 1, 1, 4, false, false);
+    registerTexture(FallbackOrmTextureId, defaultOrmPixel, 1, 1, 4, false, false);
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
     m_initialized = true;
     setError("Success");
@@ -212,24 +216,28 @@ bool DX12Renderer::createGraphicsPipeline()
     static const char* shaderSource =
         "cbuffer CameraConstants : register(b0) { row_major float4x4 viewProjection; float4 lightDirection; float4 lightColor; float4 ambientColor; };"
         "cbuffer MaterialConstants : register(b1) { float4 baseColorFactor; float roughnessFactor; float metallicFactor; float aoFactor; uint samplerIndex; };"
-        "Texture2D worldTexture : register(t0);"
+        "Texture2D worldTexture : register(t0); Texture2D normalTexture : register(t1); Texture2D ormTexture : register(t2);"
         "SamplerState bilinearWrap : register(s0); SamplerState trilinearWrap : register(s1); SamplerState anisotropicWrap : register(s2);"
         "SamplerState bilinearClamp : register(s3); SamplerState trilinearClamp : register(s4); SamplerState anisotropicClamp : register(s5);"
         "struct VSInput { float3 position : POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
-        "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
-        "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; o.texcoord=input.texcoord; o.normal=input.normal; return o; }"
+        "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; float3 worldPosition : TEXCOORD1; };"
+        "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; o.texcoord=input.texcoord; o.normal=input.normal; o.worldPosition=input.position; return o; }"
         "float3 FresnelSchlick(float cosTheta,float3 f0) { return f0+(1.0f-f0)*pow(saturate(1.0f-cosTheta),5.0f); }"
         "float DistributionGGX(float3 n,float3 h,float roughness) { float a=roughness*roughness; float a2=a*a; float nh=max(dot(n,h),0.0f); float nh2=nh*nh; float d=nh2*(a2-1.0f)+1.0f; return a2/max(3.14159265f*d*d,0.0001f); }"
         "float GeometrySchlickGGX(float nv,float roughness) { float r=roughness+1.0f; float k=(r*r)/8.0f; return nv/max(nv*(1.0f-k)+k,0.0001f); }"
         "float GeometrySmith(float3 n,float3 v,float3 l,float roughness) { return GeometrySchlickGGX(max(dot(n,v),0.0f),roughness)*GeometrySchlickGGX(max(dot(n,l),0.0f),roughness); }"
         "float4 PSMain(PSInput input) : SV_TARGET {"
         "float4 texel; if(samplerIndex==0) texel=worldTexture.Sample(bilinearWrap,input.texcoord); else if(samplerIndex==1) texel=worldTexture.Sample(trilinearWrap,input.texcoord); else if(samplerIndex==2) texel=worldTexture.Sample(anisotropicWrap,input.texcoord); else if(samplerIndex==3) texel=worldTexture.Sample(bilinearClamp,input.texcoord); else if(samplerIndex==4) texel=worldTexture.Sample(trilinearClamp,input.texcoord); else texel=worldTexture.Sample(anisotropicClamp,input.texcoord);"
-        "float3 albedo=pow(saturate(texel.rgb*input.color.rgb*baseColorFactor.rgb),2.2f); float3 n=normalize(input.normal); float3 l=normalize(-lightDirection.xyz); float3 v=float3(0.0f,0.0f,1.0f); float3 h=normalize(v+l);"
-        "float roughness=clamp(roughnessFactor,0.045f,1.0f); float metallic=saturate(metallicFactor); float3 f0=lerp(float3(0.04f,0.04f,0.04f),albedo,metallic);"
+        "float4 orm=ormTexture.Sample(bilinearWrap,input.texcoord); float3 n=normalize(input.normal);"
+        "float3 dp1=ddx(input.worldPosition), dp2=ddy(input.worldPosition); float2 duv1=ddx(input.texcoord), duv2=ddy(input.texcoord);"
+        "float3 tangent=normalize(dp1*duv2.y-dp2*duv1.y); float3 bitangent=normalize(-dp1*duv2.x+dp2*duv1.x);"
+        "float3 tangentNormal=normalTexture.Sample(bilinearWrap,input.texcoord).xyz*2.0f-1.0f; n=normalize(tangent*tangentNormal.x+bitangent*tangentNormal.y+n*tangentNormal.z);"
+        "float3 albedo=pow(saturate(texel.rgb*input.color.rgb*baseColorFactor.rgb),2.2f); float3 l=normalize(-lightDirection.xyz); float3 v=float3(0.0f,0.0f,1.0f); float3 h=normalize(v+l);"
+        "float roughness=clamp(roughnessFactor*orm.g,0.045f,1.0f); float metallic=saturate(metallicFactor*orm.b); float ao=saturate(aoFactor*orm.r); float3 f0=lerp(float3(0.04f,0.04f,0.04f),albedo,metallic);"
         "float ndl=max(dot(n,l),0.0f); float ndv=max(dot(n,v),0.001f); float3 f=FresnelSchlick(max(dot(h,v),0.0f),f0);"
         "float d=DistributionGGX(n,h,roughness); float g=GeometrySmith(n,v,l,roughness); float3 specular=(d*g*f)/max(4.0f*ndv*max(dot(n,l),0.001f),0.001f);"
         "float3 kd=(1.0f-f)*(1.0f-metallic); float3 radiance=lightColor.rgb; float3 direct=(kd*albedo/3.14159265f+specular)*radiance*ndl;"
-        "float3 ambient=ambientColor.rgb*albedo*(1.0f-metallic)*saturate(aoFactor); float3 color=ambient+direct; color=color/(color+1.0f); color=pow(saturate(color),1.0f/2.2f);"
+        "float3 ambient=ambientColor.rgb*albedo*(1.0f-metallic)*ao; float3 color=ambient+direct; color=color/(color+1.0f); color=pow(saturate(color),1.0f/2.2f);"
         "return float4(color,input.color.a*texel.a*baseColorFactor.a); }";
 
     ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
@@ -243,25 +251,32 @@ bool DX12Renderer::createGraphicsPipeline()
         &pixelShader, &errors);
     if(FAILED(hr)) { setError("HLSL pixel shader compilation failed"); return false; }
 
-    D3D12_DESCRIPTOR_RANGE textureRange = {};
-    textureRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    textureRange.NumDescriptors = 1;
-    textureRange.BaseShaderRegister = 0;
-    textureRange.RegisterSpace = 0;
-    textureRange.OffsetInDescriptorsFromTableStart = 0;
+    D3D12_DESCRIPTOR_RANGE textureRanges[3] = {};
+    for(UINT i = 0; i < 3; ++i)
+    {
+        textureRanges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        textureRanges[i].NumDescriptors = 1;
+        textureRanges[i].BaseShaderRegister = i;
+        textureRanges[i].RegisterSpace = 0;
+        textureRanges[i].OffsetInDescriptorsFromTableStart = 0;
+    }
 
-    D3D12_ROOT_PARAMETER rootParameters[3] = {};
+    D3D12_ROOT_PARAMETER rootParameters[5] = {};
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rootParameters[0].Descriptor.ShaderRegister = 0;
     rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rootParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    rootParameters[1].DescriptorTable.NumDescriptorRanges = 1;
-    rootParameters[1].DescriptorTable.pDescriptorRanges = &textureRange;
-    rootParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    rootParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rootParameters[2].Constants.ShaderRegister = 1;
-    rootParameters[2].Constants.Num32BitValues = 8;
-    rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    for(UINT i = 0; i < 3; ++i)
+    {
+        rootParameters[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        rootParameters[1 + i].DescriptorTable.NumDescriptorRanges = 1;
+        rootParameters[1 + i].DescriptorTable.pDescriptorRanges = &textureRanges[i];
+        rootParameters[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
+    rootParameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rootParameters[4].Constants.ShaderRegister = 1;
+    rootParameters[4].Constants.Num32BitValues = 8;
+    rootParameters[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC staticSamplers[6] = {};
     const D3D12_FILTER samplerFilters[3] = { D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
@@ -284,7 +299,7 @@ bool DX12Renderer::createGraphicsPipeline()
     }
 
     D3D12_ROOT_SIGNATURE_DESC rootDesc = {};
-    rootDesc.NumParameters = 3;
+    rootDesc.NumParameters = 5;
     rootDesc.pParameters = rootParameters;
     rootDesc.NumStaticSamplers = 6;
     rootDesc.pStaticSamplers = staticSamplers;
@@ -672,17 +687,20 @@ bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount
     cameraConstants[27] = 0.0f;
     memcpy(m_frameCameraMapped[m_frameIndex], cameraConstants, sizeof(cameraConstants));
 
-    UINT descriptorIndex = 0;
-    if(!ensureTextureUploaded(0, descriptorIndex)) return false;
-    if(textureId && !ensureTextureUploaded(textureId, descriptorIndex)) return false;
+    const DX12Material defaultMaterial = {};
+    const DX12Material& activeMaterial = material ? *material : defaultMaterial;
+    UINT albedoDescriptor = 0, normalDescriptor = 0, ormDescriptor = 0;
+    const uint32_t normalId = activeMaterial.normalTextureId ? activeMaterial.normalTextureId : FallbackNormalTextureId;
+    const uint32_t ormId = activeMaterial.ormTextureId ? activeMaterial.ormTextureId : FallbackOrmTextureId;
+    if(!ensureTextureUploaded(0, albedoDescriptor) ||
+       !ensureTextureUploaded(textureId, albedoDescriptor) ||
+       !ensureTextureUploaded(normalId, normalDescriptor) ||
+       !ensureTextureUploaded(ormId, ormDescriptor)) return false;
     auto texture = m_textures.find(textureId);
     if(texture == m_textures.end()) texture = m_textures.find(0);
-    if(texture != m_textures.end()) descriptorIndex = texture->second.descriptorIndex;
     const UINT samplerIndex = texture != m_textures.end()
         ? ((texture->second.clamp ? 3u : 0u) + (texture->second.mipmap ? m_textureFilterMode : 0u)) : 2u;
 
-    const DX12Material defaultMaterial = {};
-    const DX12Material& activeMaterial = material ? *material : defaultMaterial;
     const float materialConstants[8] = {
         activeMaterial.baseColor[0], activeMaterial.baseColor[1],
         activeMaterial.baseColor[2], activeMaterial.baseColor[3],
@@ -701,13 +719,19 @@ bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount
     ibv.Format = DXGI_FORMAT_R32_UINT;
 
     D3D12_GPU_DESCRIPTOR_HANDLE textureHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
-    textureHandle.ptr += static_cast<UINT64>(descriptorIndex) * m_shaderVisibleDescriptorSize;
+    textureHandle.ptr += static_cast<UINT64>(albedoDescriptor) * m_shaderVisibleDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE normalHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    normalHandle.ptr += static_cast<UINT64>(normalDescriptor) * m_shaderVisibleDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE ormHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    ormHandle.ptr += static_cast<UINT64>(ormDescriptor) * m_shaderVisibleDescriptorSize;
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
     m_commandList->SetPipelineState(m_pipelineState.Get());
     m_commandList->SetGraphicsRootConstantBufferView(0,
         m_frameCameraBuffers[m_frameIndex]->GetGPUVirtualAddress());
     m_commandList->SetGraphicsRootDescriptorTable(1, textureHandle);
-    m_commandList->SetGraphicsRoot32BitConstants(2, 8, materialConstants, 0);
+    m_commandList->SetGraphicsRootDescriptorTable(2, normalHandle);
+    m_commandList->SetGraphicsRootDescriptorTable(3, ormHandle);
+    m_commandList->SetGraphicsRoot32BitConstants(4, 8, materialConstants, 0);
     m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_commandList->IASetVertexBuffers(0, 1, &vbv);
     m_commandList->IASetIndexBuffer(&ibv);
@@ -722,17 +746,25 @@ bool DX12Renderer::drawTestTriangle()
     float identity[16] = {};
     identity[0] = identity[5] = identity[10] = identity[15] = 1.0f;
     memcpy(m_frameCameraMapped[m_frameIndex], identity, sizeof(identity));
-    UINT fallbackDescriptor = 0;
-    if(!ensureTextureUploaded(0, fallbackDescriptor)) return false;
+    UINT fallbackDescriptor = 0, normalDescriptor = 0, ormDescriptor = 0;
+    if(!ensureTextureUploaded(0, fallbackDescriptor) ||
+       !ensureTextureUploaded(FallbackNormalTextureId, normalDescriptor) ||
+       !ensureTextureUploaded(FallbackOrmTextureId, ormDescriptor)) return false;
     D3D12_GPU_DESCRIPTOR_HANDLE fallbackHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
     fallbackHandle.ptr += static_cast<UINT64>(fallbackDescriptor) * m_shaderVisibleDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE normalHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    normalHandle.ptr += static_cast<UINT64>(normalDescriptor) * m_shaderVisibleDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE ormHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    ormHandle.ptr += static_cast<UINT64>(ormDescriptor) * m_shaderVisibleDescriptorSize;
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
     m_commandList->SetPipelineState(m_pipelineState.Get());
     m_commandList->SetGraphicsRootConstantBufferView(0,
         m_frameCameraBuffers[m_frameIndex]->GetGPUVirtualAddress());
     m_commandList->SetGraphicsRootDescriptorTable(1, fallbackHandle);
+    m_commandList->SetGraphicsRootDescriptorTable(2, normalHandle);
+    m_commandList->SetGraphicsRootDescriptorTable(3, ormHandle);
     const float materialConstants[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.8f, 0.0f, 1.0f, 0.0f };
-    m_commandList->SetGraphicsRoot32BitConstants(2, 8, materialConstants, 0);
+    m_commandList->SetGraphicsRoot32BitConstants(4, 8, materialConstants, 0);
     m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
     m_commandList->IASetIndexBuffer(&m_indexBufferView);
