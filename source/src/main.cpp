@@ -601,7 +601,8 @@ void setupscreen(int &useddepthbits, int &usedfsaa)
                 }
             }
             if(!running) break;
-            if(!renderer.beginFrame(0.075f, 0.105f, 0.15f, 1.0f) || !renderer.endFrame(vsync != 0))
+            if(!renderer.beginFrame(0.075f, 0.105f, 0.15f, 1.0f) ||
+               !renderer.drawTestTriangle() || !renderer.endFrame(vsync != 0))
                 fatal("DirectX 12 frame failed: %s", renderer.lastError());
         }
         renderer.shutdown();
