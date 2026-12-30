@@ -1,6 +1,11 @@
 // rendercubes.cpp: sits in between worldrender.cpp and rendergl.cpp and fills the vertex array for different cube surfaces.
 
 #include "cube.h"
+#ifdef _WIN32
+#include "dx12/DX12Renderer.h"
+#include <vector>
+extern DX12Renderer *dx12GameRenderer;
+#endif
 
 vector<vertex> verts;
 
@@ -44,6 +49,112 @@ extern int ati_mda_bug;
         strips.count.setsize(0); \
     }
 
+#ifdef _WIN32
+static void dx12AppendStripIndices(std::vector<uint32_t> &indices, const strips &source, GLenum type)
+{
+    loopv(source.first)
+    {
+        const uint32_t start = (uint32_t)source.first[i];
+        const int count = source.count[i];
+        if(type == GL_TRIANGLES)
+        {
+            for(int j = 0; j + 2 < count; j += 3)
+            {
+                indices.push_back(start + j);
+                indices.push_back(start + j + 1);
+                indices.push_back(start + j + 2);
+            }
+        }
+        else if(type == GL_TRIANGLE_STRIP)
+        {
+            for(int j = 0; j + 2 < count; ++j)
+            {
+                if(j & 1)
+                {
+                    indices.push_back(start + j + 1);
+                    indices.push_back(start + j);
+                }
+                else
+                {
+                    indices.push_back(start + j);
+                    indices.push_back(start + j + 1);
+                }
+                indices.push_back(start + j + 2);
+            }
+        }
+        else if(type == GL_QUADS)
+        {
+            for(int j = 0; j + 3 < count; j += 4)
+            {
+                indices.push_back(start + j);
+                indices.push_back(start + j + 1);
+                indices.push_back(start + j + 2);
+                indices.push_back(start + j);
+                indices.push_back(start + j + 2);
+                indices.push_back(start + j + 3);
+            }
+        }
+    }
+}
+
+static void dx12DrawWorldGeometry()
+{
+    if(!dx12GameRenderer || !dx12GameRenderer->isInitialized() || reflecting || refracting) return;
+
+    std::vector<uint32_t> indices;
+    loopj(renderedtexs)
+    {
+        stripbatch &batch = stripbatches[j];
+        dx12AppendStripIndices(indices, batch.tris, GL_TRIANGLES);
+        dx12AppendStripIndices(indices, batch.tristrips, GL_TRIANGLE_STRIP);
+        dx12AppendStripIndices(indices, batch.quads, GL_QUADS);
+    }
+    if(indices.empty() || verts.empty()) return;
+
+    std::vector<DX12Vertex> vertices;
+    vertices.resize(verts.length());
+    vertex *source = verts.getbuf();
+    loopv(vertices)
+    {
+        DX12Vertex &destination = vertices[i];
+        destination.position[0] = source[i].x;
+        destination.position[1] = source[i].y;
+        destination.position[2] = source[i].z;
+        destination.color[0] = source[i].r / 255.0f;
+        destination.color[1] = source[i].g / 255.0f;
+        destination.color[2] = source[i].b / 255.0f;
+        destination.color[3] = source[i].a / 255.0f;
+    }
+
+    float projection[16], modelview[16], viewProjection[16];
+    glGetFloatv(GL_PROJECTION_MATRIX, projection);
+    glGetFloatv(GL_MODELVIEW_MATRIX, modelview);
+    for(int column = 0; column < 4; ++column)
+        for(int row = 0; row < 4; ++row)
+        {
+            float value = 0.0f;
+            for(int k = 0; k < 4; ++k)
+                value += projection[k * 4 + row] * modelview[column * 4 + k];
+            viewProjection[column * 4 + row] = value;
+        }
+
+    for(int column = 0; column < 4; ++column)
+    {
+        viewProjection[column * 4 + 1] = -viewProjection[column * 4 + 1];
+        viewProjection[column * 4 + 2] =
+            0.5f * (viewProjection[column * 4 + 2] + viewProjection[column * 4 + 3]);
+    }
+
+    static bool reportedFailure = false;
+    if(!dx12GameRenderer->drawGeometry(vertices.data(), (uint32_t)vertices.size(),
+        indices.data(), (uint32_t)indices.size(), viewProjection) && !reportedFailure)
+    {
+        conoutf("DirectX 12 world geometry submission failed: %s", dx12GameRenderer->lastError());
+        reportedFailure = true;
+    }
+}
+#endif
+
 void renderstripssky()
 {
     if(skystrips.tris.first.empty() && skystrips.tristrips.first.empty() && skystrips.quads.first.empty()) return;
@@ -58,6 +169,9 @@ void renderstripssky()
 
 void renderstrips()
 {
+#ifdef _WIN32
+    dx12DrawWorldGeometry();
+#endif
     loopj(renderedtexs)
     {
         stripbatch &sb = stripbatches[j];
