@@ -31,3 +31,7 @@ This is a Windows-only rendering backend foundation. The existing Cube/OpenGL re
 5. Keep OpenGL as a fallback until visual parity, map-editor behavior and gameplay regression tests pass.
 
 The Cube world/map representation, visibility traversal, physics, networking, audio and gameplay systems remain unchanged during the renderer migration.
+
+## Dynamic geometry submission
+
+The renderer now owns per-frame persistently mapped upload buffers for vertex data, 32-bit indices, and camera constants. The buffers are separated by swap-chain frame so CPU writes do not overwrite geometry still being consumed by the GPU. Geometry can be submitted with `drawGeometry` using `DX12Vertex` data, triangle-list indices, and a row-major row-vector view-projection matrix (16 floats). The initial test-triangle path remains available as a pipeline smoke test.
