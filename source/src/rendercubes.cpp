@@ -114,7 +114,7 @@ static void dx12DrawWorldGeometry()
     std::vector<DX12Vertex> vertices;
     vertices.resize(verts.length());
     vertex *source = verts.getbuf();
-    loopv(vertices)
+    for(size_t i = 0; i < vertices.size(); ++i)
     {
         DX12Vertex &destination = vertices[i];
         destination.position[0] = source[i].x;
