@@ -321,6 +321,7 @@ bool DX12Renderer::createTestGeometry()
         if(FAILED(result)) return false;
         memcpy(mapped, data, static_cast<size_t>(size));
         upload->Unmap(0, nullptr);
+        m_uploadResources.push_back(upload);
         m_commandList->CopyBufferRegion(destination.Get(), 0, upload.Get(), 0, size);
         D3D12_RESOURCE_BARRIER barrier = {};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -351,6 +352,7 @@ bool DX12Renderer::createTestGeometry()
     ID3D12CommandList* lists[] = { m_commandList.Get() };
     m_commandQueue->ExecuteCommandLists(1, lists);
     waitForGpu();
+    m_uploadResources.clear();
 
     m_vertexBufferView.BufferLocation = m_vertexBuffer->GetGPUVirtualAddress();
     m_vertexBufferView.SizeInBytes = sizeof(vertices);
@@ -491,6 +493,7 @@ void DX12Renderer::shutdown()
     for(auto& target : m_renderTargets) target.Reset();
     for(auto& allocator : m_commandAllocators) allocator.Reset();
     m_depthStencil.Reset();
+    m_uploadResources.clear();
     m_indexBuffer.Reset();
     m_vertexBuffer.Reset();
     m_pipelineState.Reset();
