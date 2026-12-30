@@ -1,5 +1,8 @@
 #include "DX12Renderer.h"
 #ifdef _WIN32
+#include <d3dcompiler.h>
+#endif
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
 
 DX12Renderer::~DX12Renderer() { shutdown(); }
@@ -37,7 +40,8 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
     m_height = height;
     if(!createDevice() || !createCommandObjects() ||
        !createSwapChain(window, width, height) ||
-       !createRenderTargets() || !createDepthStencil())
+       !createRenderTargets() || !createDepthStencil() ||
+       !createGraphicsPipeline() || !createTestGeometry())
     {
         shutdown();
         return false;
@@ -198,6 +202,175 @@ bool DX12Renderer::createDepthStencil()
     return true;
 }
 
+
+bool DX12Renderer::createGraphicsPipeline()
+{
+    static const char* shaderSource =
+        "struct VSInput { float3 position : POSITION; float4 color : COLOR; };"
+        "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; };"
+        "PSInput VSMain(VSInput input) { PSInput o; o.position=float4(input.position,1.0f); o.color=input.color; return o; }"
+        "float4 PSMain(PSInput input) : SV_TARGET { return input.color; }";
+
+    ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
+    HRESULT hr = D3DCompile(shaderSource, strlen(shaderSource), "DX12EmbeddedTriangle.hlsl",
+        nullptr, nullptr, "VSMain", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        &vertexShader, &errors);
+    if(FAILED(hr)) { setError("HLSL vertex shader compilation failed"); return false; }
+    errors.Reset();
+    hr = D3DCompile(shaderSource, strlen(shaderSource), "DX12EmbeddedTriangle.hlsl",
+        nullptr, nullptr, "PSMain", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        &pixelShader, &errors);
+    if(FAILED(hr)) { setError("HLSL pixel shader compilation failed"); return false; }
+
+    D3D12_ROOT_SIGNATURE_DESC rootDesc = {};
+    rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    ComPtr<ID3DBlob> serializedRoot, rootErrors;
+    hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1,
+        &serializedRoot, &rootErrors);
+    if(FAILED(hr)) { setError("Root signature serialization failed"); return false; }
+    hr = m_device->CreateRootSignature(0, serializedRoot->GetBufferPointer(),
+        serializedRoot->GetBufferSize(), IID_PPV_ARGS(&m_rootSignature));
+    if(FAILED(hr)) { setError("CreateRootSignature failed"); return false; }
+
+    D3D12_INPUT_ELEMENT_DESC inputLayout[] =
+    {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12,
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
+    };
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
+    pso.pRootSignature = m_rootSignature.Get();
+    pso.VS = { vertexShader->GetBufferPointer(), vertexShader->GetBufferSize() };
+    pso.PS = { pixelShader->GetBufferPointer(), pixelShader->GetBufferSize() };
+    pso.BlendState.AlphaToCoverageEnable = FALSE;
+    pso.BlendState.IndependentBlendEnable = FALSE;
+    const D3D12_RENDER_TARGET_BLEND_DESC defaultBlend =
+    {
+        FALSE, FALSE,
+        D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+        D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+        D3D12_LOGIC_OP_NOOP,
+        D3D12_COLOR_WRITE_ENABLE_ALL
+    };
+    for(UINT i = 0; i < 8; ++i) pso.BlendState.RenderTarget[i] = defaultBlend;
+    pso.SampleMask = UINT_MAX;
+    pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso.RasterizerState.DepthClipEnable = TRUE;
+    pso.DepthStencilState.DepthEnable = TRUE;
+    pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    pso.DepthStencilState.StencilEnable = FALSE;
+    pso.InputLayout = { inputLayout, _countof(inputLayout) };
+    pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    pso.SampleDesc.Count = 1;
+
+    hr = m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&m_pipelineState));
+    if(FAILED(hr)) { setError("CreateGraphicsPipelineState failed"); return false; }
+    return true;
+}
+
+bool DX12Renderer::createTestGeometry()
+{
+    struct Vertex { float position[3]; float color[4]; };
+    const Vertex vertices[] =
+    {
+        { {  0.0f,  0.55f, 0.5f }, { 1.0f, 0.25f, 0.18f, 1.0f } },
+        { {  0.55f, -0.45f, 0.5f }, { 0.2f, 0.85f, 0.4f, 1.0f } },
+        { { -0.55f, -0.45f, 0.5f }, { 0.2f, 0.55f, 1.0f, 1.0f } }
+    };
+    const uint16_t indices[] = { 0, 1, 2 };
+
+    D3D12_HEAP_PROPERTIES defaultHeap = {};
+    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_HEAP_PROPERTIES uploadHeap = {};
+    uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+
+    auto createUploadedBuffer = [&](const void* data, UINT64 size,
+        D3D12_RESOURCE_STATES finalState, ComPtr<ID3D12Resource>& destination,
+        D3D12_RESOURCE_STATES)
+    {
+        D3D12_RESOURCE_DESC desc = {};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = size;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        ComPtr<ID3D12Resource> upload;
+        HRESULT result = m_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE,
+            &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&destination));
+        if(FAILED(result)) return false;
+        result = m_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE,
+            &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload));
+        if(FAILED(result)) return false;
+        void* mapped = nullptr;
+        D3D12_RANGE readRange = { 0, 0 };
+        result = upload->Map(0, &readRange, &mapped);
+        if(FAILED(result)) return false;
+        memcpy(mapped, data, static_cast<size_t>(size));
+        upload->Unmap(0, nullptr);
+        m_commandList->CopyBufferRegion(destination.Get(), 0, upload.Get(), 0, size);
+        D3D12_RESOURCE_BARRIER barrier = {};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = destination.Get();
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        barrier.Transition.StateAfter = finalState;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        m_commandList->ResourceBarrier(1, &barrier);
+        return true;
+    };
+
+    HRESULT hr = m_commandAllocators[0]->Reset();
+    if(FAILED(hr)) { setError("Geometry command allocator reset failed"); return false; }
+    hr = m_commandList->Reset(m_commandAllocators[0].Get(), nullptr);
+    if(FAILED(hr)) { setError("Geometry command list reset failed"); return false; }
+
+    if(!createUploadedBuffer(vertices, sizeof(vertices),
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, m_vertexBuffer,
+        D3D12_RESOURCE_STATE_COPY_DEST) ||
+       !createUploadedBuffer(indices, sizeof(indices),
+        D3D12_RESOURCE_STATE_INDEX_BUFFER, m_indexBuffer,
+        D3D12_RESOURCE_STATE_COPY_DEST))
+    {
+        setError("GPU geometry buffer creation or upload failed");
+        return false;
+    }
+
+    hr = m_commandList->Close();
+    if(FAILED(hr)) { setError("Geometry command list close failed"); return false; }
+    ID3D12CommandList* lists[] = { m_commandList.Get() };
+    m_commandQueue->ExecuteCommandLists(1, lists);
+    waitForGpu();
+
+    m_vertexBufferView.BufferLocation = m_vertexBuffer->GetGPUVirtualAddress();
+    m_vertexBufferView.SizeInBytes = sizeof(vertices);
+    m_vertexBufferView.StrideInBytes = sizeof(Vertex);
+    m_indexBufferView.BufferLocation = m_indexBuffer->GetGPUVirtualAddress();
+    m_indexBufferView.SizeInBytes = sizeof(indices);
+    m_indexBufferView.Format = DXGI_FORMAT_R16_UINT;
+    return true;
+}
+
+bool DX12Renderer::drawTestTriangle()
+{
+    if(!m_initialized || !m_frameOpen || !m_pipelineState || !m_rootSignature) return false;
+    m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+    m_commandList->SetPipelineState(m_pipelineState.Get());
+    m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
+    m_commandList->IASetIndexBuffer(&m_indexBufferView);
+    m_commandList->DrawIndexedInstanced(3, 1, 0, 0, 0);
+    return true;
+}
+
 bool DX12Renderer::resize(uint32_t width, uint32_t height)
 {
     if(!m_initialized || m_frameOpen || !width || !height) return false;
@@ -316,6 +489,10 @@ void DX12Renderer::shutdown()
     for(auto& target : m_renderTargets) target.Reset();
     for(auto& allocator : m_commandAllocators) allocator.Reset();
     m_depthStencil.Reset();
+    m_indexBuffer.Reset();
+    m_vertexBuffer.Reset();
+    m_pipelineState.Reset();
+    m_rootSignature.Reset();
     m_commandList.Reset();
     m_shaderVisibleHeap.Reset();
     m_dsvHeap.Reset();
