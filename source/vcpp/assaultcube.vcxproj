@@ -655,7 +655,9 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Standalone|Win32'">true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="..\src\log.cpp" />
-    <ClCompile Include="..\src\dx12\DX12Renderer.cpp" />
+    <ClCompile Include="..\src\dx12\DX12Renderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClInclude Include="..\src\dx12\DX12Renderer.h" />
     <ClCompile Include="..\src\main.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Standalone Debug|Win32'">true</ExcludedFromBuild>
