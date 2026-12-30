@@ -589,7 +589,16 @@ void setupscreen(int &useddepthbits, int &usedfsaa)
             while(SDL_PollEvent(&event))
             {
                 if(event.type == SDL_QUIT) running = false;
-                if(event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE) running = false;
+                if(event.type == SDL_WINDOWEVENT)
+                {
+                    if(event.window.event == SDL_WINDOWEVENT_CLOSE) running = false;
+                    else if(event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED &&
+                            event.window.data1 > 0 && event.window.data2 > 0)
+                    {
+                        if(!renderer.resize((uint32_t)event.window.data1, (uint32_t)event.window.data2))
+                            fatal("DirectX 12 resize failed: %s", renderer.lastError());
+                    }
+                }
             }
             if(!running) break;
             if(!renderer.beginFrame(0.075f, 0.105f, 0.15f, 1.0f) || !renderer.endFrame(vsync != 0))
