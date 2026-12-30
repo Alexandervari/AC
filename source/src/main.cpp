@@ -1,6 +1,10 @@
 // main.cpp: initialisation & main loop
 
 #include "cube.h"
+#ifdef _WIN32
+#include "dx12/DX12Renderer.h"
+#include <SDL_syswm.h>
+#endif
 
 void cleanup(char *msg)         // single program exit point;
 {
@@ -92,6 +96,10 @@ bool initwarning(const char *desc, int level, int type)
 
 SDL_Window *screen = NULL;
 SDL_GLContext glcontext = 0;
+#ifdef _WIN32
+static bool dx12previewrequested = false;
+static bool dx12previewcompleted = false;
+#endif
 
 VAR(screenw, 1, 0, 0);   // actual current resolution of screen/window
 VAR(screenh, 1, 0, 0);
@@ -557,6 +565,44 @@ COMMAND(getdisplayresolutions, "");
 
 void setupscreen(int &useddepthbits, int &usedfsaa)
 {
+#ifdef _WIN32
+    if(dx12previewrequested)
+    {
+        if(screen) { SDL_DestroyWindow(screen); screen = NULL; }
+        int previeww = scr_w > 0 ? scr_w : 1280;
+        int previewh = scr_h > 0 ? scr_h : 720;
+        screen = SDL_CreateWindow("AssaultCube - DirectX 12 Preview",
+            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+            previeww, previewh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+        if(!screen) fatal("Unable to create DirectX 12 preview window: %s", SDL_GetError());
+        SDL_SysWMinfo wmInfo;
+        SDL_VERSION(&wmInfo.version);
+        if(!SDL_GetWindowWMInfo(screen, &wmInfo) || wmInfo.subsystem != SDL_SYSWM_WINDOWS)
+            fatal("Unable to obtain Win32 HWND from SDL2");
+        DX12Renderer renderer;
+        if(!renderer.initialize(wmInfo.info.win.window, (uint32_t)previeww, (uint32_t)previewh))
+            fatal("DirectX 12 initialization failed: %s", renderer.lastError());
+        bool running = true;
+        while(running)
+        {
+            SDL_Event event;
+            while(SDL_PollEvent(&event))
+            {
+                if(event.type == SDL_QUIT) running = false;
+                if(event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE) running = false;
+            }
+            if(!running) break;
+            if(!renderer.beginFrame(0.075f, 0.105f, 0.15f, 1.0f) || !renderer.endFrame(vsync != 0))
+                fatal("DirectX 12 frame failed: %s", renderer.lastError());
+        }
+        renderer.shutdown();
+        SDL_DestroyWindow(screen);
+        screen = NULL;
+        dx12previewcompleted = true;
+        return;
+    }
+#endif
+
     if(glcontext)
     {
         SDL_GL_DeleteContext(glcontext);
@@ -1266,6 +1312,10 @@ int main(int argc, char **argv)
                     {
                         sethomedir(&argv[i][7]);
                     }
+                    else if(!strcmp(argv[i], "--renderer=dx12"))
+                    {
+                        dx12previewrequested = true;
+                    }
                     else if(!strncmp(argv[i], "--mod=", 6))
                     {
                         addpackagedir(&argv[i][6]);
@@ -1367,6 +1417,9 @@ int main(int argc, char **argv)
     initlog("video: mode");
     int useddepthbits = 0, usedfsaa = 0;
     setupscreen(useddepthbits, usedfsaa);
+#ifdef _WIN32
+    if(dx12previewcompleted) { SDL_Quit(); return EXIT_SUCCESS; }
+#endif
 
     initlog("video: misc");
 
