@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #include <cstdint>
 #include <vector>
+#include <unordered_map>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -29,7 +30,11 @@ public:
     bool endFrame(bool vsync = true);
     bool drawTestTriangle();
     bool drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount,
-        const uint32_t* indices, uint32_t indexCount, const float* viewProjection);
+        const uint32_t* indices, uint32_t indexCount, const float* viewProjection,
+        uint32_t textureId = 0, bool uploadVertices = true);
+    void registerTexture(uint32_t textureId, const void* rgbaPixels, uint32_t width,
+        uint32_t height, uint32_t rowPitch, bool clamp, bool mipmap);
+    void setTextureFilterMode(uint32_t mode) { m_textureFilterMode = mode > 2 ? 2 : mode; }
     void waitForGpu();
 
     bool isInitialized() const { return m_initialized; }
@@ -53,12 +58,24 @@ private:
     bool createTestGeometry();
     bool createDynamicGeometryBuffers();
     bool moveToNextFrame();
+    bool ensureTextureUploaded(uint32_t textureId, UINT& descriptorIndex);
     void setError(const char* message);
 
     static constexpr UINT FrameCount = 2;
     static constexpr UINT ShaderVisibleDescriptorCount = 1024;
     static constexpr UINT64 GeometryVertexCapacity = 4 * 1024 * 1024;
     static constexpr UINT64 GeometryIndexCapacity = 2 * 1024 * 1024;
+
+    struct TextureEntry
+    {
+        std::vector<uint8_t> pixels;
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        UINT descriptorIndex = UINT_MAX;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool clamp = false;
+        bool mipmap = true;
+    };
 
     Microsoft::WRL::ComPtr<IDXGIFactory6> m_factory;
     Microsoft::WRL::ComPtr<ID3D12Device> m_device;
@@ -83,6 +100,13 @@ private:
     void* m_frameIndexMapped[FrameCount] = {};
     void* m_frameCameraMapped[FrameCount] = {};
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_uploadResources;
+    std::unordered_map<uint32_t, TextureEntry> m_textures;
+    UINT m_nextTextureDescriptor = 0;
+    UINT64 m_frameVertexOffset = 0;
+    UINT64 m_frameIndexOffset = 0;
+    UINT64 m_currentVertexBaseOffset = 0;
+    uint32_t m_textureFilterMode = 2;
+    bool m_hasFrameVertices = false;
     D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
     D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
 

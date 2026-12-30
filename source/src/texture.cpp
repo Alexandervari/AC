@@ -1,6 +1,10 @@
 // texture.cpp: texture management
 
 #include "cube.h"
+#ifdef _WIN32
+#include "dx12/DX12Renderer.h"
+extern DX12Renderer *dx12GameRenderer;
+#endif
 
 #define FUNCNAME(name) name##1
 #define DEFPIXEL uint OP(r, 0);
@@ -391,6 +395,23 @@ GLuint loadsurface(const char *texname, int &xs, int &ys, int &bpp, int clamp = 
     GLuint tnum;
     glGenTextures(1, &tnum);
     createtexture(tnum, s->w, s->h, s->pixels, clamp, mipmap, canreduce, format);
+#ifdef _WIN32
+    if(dx12GameRenderer)
+    {
+        SDL_Surface *rgbaSurface = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0);
+        if(rgbaSurface)
+        {
+            const bool mustLock = SDL_MUSTLOCK(rgbaSurface) != 0;
+            if(!mustLock || SDL_LockSurface(rgbaSurface) == 0)
+            {
+                dx12GameRenderer->registerTexture(tnum, rgbaSurface->pixels, rgbaSurface->w,
+                    rgbaSurface->h, static_cast<uint32_t>(rgbaSurface->pitch), clamp != 0, mipmap);
+                if(mustLock) SDL_UnlockSurface(rgbaSurface);
+            }
+            SDL_FreeSurface(rgbaSurface);
+        }
+    }
+#endif
     xs = s->w;
     ys = s->h;
     bpp = s->format->BitsPerPixel;

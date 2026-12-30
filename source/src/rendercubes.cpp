@@ -184,11 +184,28 @@ static void dx12DrawWorldGeometry()
     }
 
     static bool reportedFailure = false;
-    if(!dx12GameRenderer->drawGeometry(vertices.data(), (uint32_t)vertices.size(),
-        indices.data(), (uint32_t)indices.size(), viewProjection) && !reportedFailure)
+    bool uploadVertices = true;
+    loopj(renderedtexs)
     {
-        conoutf("DirectX 12 world geometry submission failed: %s", dx12GameRenderer->lastError());
-        reportedFailure = true;
+        stripbatch &batch = stripbatches[j];
+        std::vector<uint32_t> batchIndices;
+        dx12AppendStripIndices(batchIndices, batch.tris, GL_TRIANGLES);
+        dx12AppendStripIndices(batchIndices, batch.tristrips, GL_TRIANGLE_STRIP);
+        dx12AppendStripIndices(batchIndices, batch.quads, GL_QUADS);
+        if(batchIndices.empty()) continue;
+        Texture *worldTexture = lookupworldtexture(batch.tex);
+        const uint32_t textureId = worldTexture ? worldTexture->id : 0;
+        if(!dx12GameRenderer->drawGeometry(vertices.data(), (uint32_t)vertices.size(),
+            batchIndices.data(), (uint32_t)batchIndices.size(), viewProjection, textureId, uploadVertices))
+        {
+            if(!reportedFailure)
+            {
+                conoutf("DirectX 12 textured world submission failed: %s", dx12GameRenderer->lastError());
+                reportedFailure = true;
+            }
+            return;
+        }
+        uploadVertices = false;
     }
 }
 #endif

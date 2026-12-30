@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #include <d3dcompiler.h>
 #include <cstring>
+#include <utility>
 #endif
 #ifdef _WIN32
 using Microsoft::WRL::ComPtr;
@@ -48,6 +49,8 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
         return false;
     }
 
+    const uint32_t whitePixel = 0xFFFFFFFFu;
+    registerTexture(0, &whitePixel, 1, 1, 4, false, false);
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
     m_initialized = true;
     setError("Success");
@@ -208,10 +211,14 @@ bool DX12Renderer::createGraphicsPipeline()
 {
     static const char* shaderSource =
         "cbuffer CameraConstants : register(b0) { row_major float4x4 viewProjection; float4 lightDirection; float4 lightColor; float4 ambientColor; };"
+        "cbuffer TextureSettings : register(b1) { uint samplerIndex; };"
+        "Texture2D worldTexture : register(t0);"
+        "SamplerState bilinearWrap : register(s0); SamplerState trilinearWrap : register(s1); SamplerState anisotropicWrap : register(s2);"
+        "SamplerState bilinearClamp : register(s3); SamplerState trilinearClamp : register(s4); SamplerState anisotropicClamp : register(s5);"
         "struct VSInput { float3 position : POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
         "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
         "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; o.texcoord=input.texcoord; o.normal=input.normal; return o; }"
-        "float4 PSMain(PSInput input) : SV_TARGET { float3 n=normalize(input.normal); float diffuse=saturate(dot(n,normalize(-lightDirection.xyz))); float3 lighting=ambientColor.rgb+lightColor.rgb*diffuse; return float4(input.color.rgb*lighting,input.color.a); }";
+        "float4 PSMain(PSInput input) : SV_TARGET { float4 texel; if(samplerIndex==0) texel=worldTexture.Sample(bilinearWrap,input.texcoord); else if(samplerIndex==1) texel=worldTexture.Sample(trilinearWrap,input.texcoord); else if(samplerIndex==2) texel=worldTexture.Sample(anisotropicWrap,input.texcoord); else if(samplerIndex==3) texel=worldTexture.Sample(bilinearClamp,input.texcoord); else if(samplerIndex==4) texel=worldTexture.Sample(trilinearClamp,input.texcoord); else texel=worldTexture.Sample(anisotropicClamp,input.texcoord); float3 n=normalize(input.normal); float diffuse=saturate(dot(n,normalize(-lightDirection.xyz))); float3 lighting=ambientColor.rgb+lightColor.rgb*diffuse; return float4(input.color.rgb*texel.rgb*lighting,input.color.a*texel.a); }";
 
     ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
     HRESULT hr = D3DCompile(shaderSource, strlen(shaderSource), "DX12EmbeddedTriangle.hlsl",
@@ -224,15 +231,51 @@ bool DX12Renderer::createGraphicsPipeline()
         &pixelShader, &errors);
     if(FAILED(hr)) { setError("HLSL pixel shader compilation failed"); return false; }
 
-    D3D12_ROOT_PARAMETER rootParameter = {};
-    rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    rootParameter.Descriptor.ShaderRegister = 0;
-    rootParameter.Descriptor.RegisterSpace = 0;
-    rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    D3D12_DESCRIPTOR_RANGE textureRange = {};
+    textureRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    textureRange.NumDescriptors = 1;
+    textureRange.BaseShaderRegister = 0;
+    textureRange.RegisterSpace = 0;
+    textureRange.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_ROOT_PARAMETER rootParameters[3] = {};
+    rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rootParameters[0].Descriptor.ShaderRegister = 0;
+    rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    rootParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameters[1].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameters[1].DescriptorTable.pDescriptorRanges = &textureRange;
+    rootParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rootParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rootParameters[2].Constants.ShaderRegister = 1;
+    rootParameters[2].Constants.Num32BitValues = 1;
+    rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC staticSamplers[6] = {};
+    const D3D12_FILTER samplerFilters[3] = { D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+        D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_FILTER_ANISOTROPIC };
+    for(UINT i = 0; i < 6; ++i)
+    {
+        D3D12_STATIC_SAMPLER_DESC& sampler = staticSamplers[i];
+        sampler.Filter = samplerFilters[i % 3];
+        sampler.AddressU = sampler.AddressV = sampler.AddressW =
+            (i < 3 ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+        sampler.MipLODBias = 0.0f;
+        sampler.MaxAnisotropy = 8;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+        sampler.MinLOD = 0.0f;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        sampler.ShaderRegister = i;
+        sampler.RegisterSpace = 0;
+        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
 
     D3D12_ROOT_SIGNATURE_DESC rootDesc = {};
-    rootDesc.NumParameters = 1;
-    rootDesc.pParameters = &rootParameter;
+    rootDesc.NumParameters = 3;
+    rootDesc.pParameters = rootParameters;
+    rootDesc.NumStaticSamplers = 6;
+    rootDesc.pStaticSamplers = staticSamplers;
     rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> serializedRoot, rootErrors;
     hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1,
@@ -413,22 +456,191 @@ bool DX12Renderer::createTestGeometry()
     return true;
 }
 
-bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount,
-    const uint32_t* indices, uint32_t indexCount, const float* viewProjection)
+void DX12Renderer::registerTexture(uint32_t textureId, const void* rgbaPixels,
+    uint32_t width, uint32_t height, uint32_t rowPitch, bool clamp, bool mipmap)
 {
-    if(!m_initialized || !m_frameOpen || !vertices || !indices || !viewProjection ||
-       !vertexCount || !indexCount || indexCount % 3 != 0) return false;
+    if(!rgbaPixels || !width || !height || rowPitch < width * 4) return;
+    if(m_textures.find(textureId) != m_textures.end()) return;
+
+    TextureEntry entry;
+    entry.width = width;
+    entry.height = height;
+    entry.clamp = clamp;
+    entry.mipmap = mipmap;
+    entry.pixels.resize(static_cast<size_t>(width) * height * 4);
+    const uint8_t* source = static_cast<const uint8_t*>(rgbaPixels);
+    for(uint32_t y = 0; y < height; ++y)
+        memcpy(entry.pixels.data() + static_cast<size_t>(y) * width * 4,
+            source + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(width) * 4);
+    m_textures.emplace(textureId, std::move(entry));
+}
+
+bool DX12Renderer::ensureTextureUploaded(uint32_t textureId, UINT& descriptorIndex)
+{
+    auto found = m_textures.find(textureId);
+    if(found == m_textures.end()) found = m_textures.find(0);
+    if(found == m_textures.end()) { setError("DX12 fallback texture is unavailable"); return false; }
+    TextureEntry& texture = found->second;
+    if(texture.resource)
+    {
+        descriptorIndex = texture.descriptorIndex;
+        return true;
+    }
+    if(texture.pixels.empty()) { setError("DX12 texture CPU data is unavailable"); return false; }
+    if(m_nextTextureDescriptor >= ShaderVisibleDescriptorCount)
+    {
+        setError("DX12 shader-visible texture descriptor heap is full");
+        return false;
+    }
+
+    std::vector<std::vector<uint8_t>> mipPixels;
+    std::vector<uint32_t> mipWidths, mipHeights;
+    mipPixels.push_back(texture.pixels);
+    mipWidths.push_back(texture.width);
+    mipHeights.push_back(texture.height);
+    while(texture.mipmap && (mipWidths.back() > 1 || mipHeights.back() > 1))
+    {
+        const uint32_t sourceWidth = mipWidths.back(), sourceHeight = mipHeights.back();
+        const uint32_t nextWidth = std::max(1u, sourceWidth / 2);
+        const uint32_t nextHeight = std::max(1u, sourceHeight / 2);
+        std::vector<uint8_t> nextPixels(static_cast<size_t>(nextWidth) * nextHeight * 4);
+        const std::vector<uint8_t>& previous = mipPixels.back();
+        for(uint32_t y = 0; y < nextHeight; ++y)
+            for(uint32_t x = 0; x < nextWidth; ++x)
+                for(uint32_t channel = 0; channel < 4; ++channel)
+                {
+                    uint32_t sum = 0;
+                    for(uint32_t oy = 0; oy < 2; ++oy)
+                        for(uint32_t ox = 0; ox < 2; ++ox)
+                        {
+                            const uint32_t sx = std::min(sourceWidth - 1, x * 2 + ox);
+                            const uint32_t sy = std::min(sourceHeight - 1, y * 2 + oy);
+                            sum += previous[(static_cast<size_t>(sy) * sourceWidth + sx) * 4 + channel];
+                        }
+                    nextPixels[(static_cast<size_t>(y) * nextWidth + x) * 4 + channel] =
+                        static_cast<uint8_t>(sum / 4);
+                }
+        mipPixels.push_back(std::move(nextPixels));
+        mipWidths.push_back(nextWidth);
+        mipHeights.push_back(nextHeight);
+    }
+    const UINT mipLevels = static_cast<UINT>(mipPixels.size());
+
+    D3D12_RESOURCE_DESC textureDesc = {};
+    textureDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    textureDesc.Width = texture.width;
+    textureDesc.Height = texture.height;
+    textureDesc.DepthOrArraySize = 1;
+    textureDesc.MipLevels = static_cast<UINT16>(mipLevels);
+    textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    textureDesc.SampleDesc.Count = 1;
+    textureDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+    D3D12_HEAP_PROPERTIES defaultHeap = {};
+    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    defaultHeap.CreationNodeMask = 1;
+    defaultHeap.VisibleNodeMask = 1;
+    HRESULT hr = m_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE,
+        &textureDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture.resource));
+    if(FAILED(hr)) { setError("Create DX12 texture resource failed"); return false; }
+
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(mipLevels);
+    std::vector<UINT> rowCounts(mipLevels);
+    std::vector<UINT64> rowSizes(mipLevels);
+    UINT64 uploadBytes = 0;
+    m_device->GetCopyableFootprints(&textureDesc, 0, mipLevels, 0,
+        footprints.data(), rowCounts.data(), rowSizes.data(), &uploadBytes);
+    D3D12_RESOURCE_DESC uploadDesc = {};
+    uploadDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    uploadDesc.Width = uploadBytes;
+    uploadDesc.Height = 1;
+    uploadDesc.DepthOrArraySize = 1;
+    uploadDesc.MipLevels = 1;
+    uploadDesc.SampleDesc.Count = 1;
+    uploadDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_HEAP_PROPERTIES uploadHeap = {};
+    uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    uploadHeap.CreationNodeMask = 1;
+    uploadHeap.VisibleNodeMask = 1;
+    ComPtr<ID3D12Resource> upload;
+    hr = m_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE,
+        &uploadDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload));
+    if(FAILED(hr)) { texture.resource.Reset(); setError("Create DX12 texture upload buffer failed"); return false; }
+
+    uint8_t* mapped = nullptr;
+    D3D12_RANGE readRange = { 0, 0 };
+    hr = upload->Map(0, &readRange, reinterpret_cast<void**>(&mapped));
+    if(FAILED(hr)) { texture.resource.Reset(); setError("Map DX12 texture upload buffer failed"); return false; }
+    for(UINT mip = 0; mip < mipLevels; ++mip)
+        for(UINT y = 0; y < rowCounts[mip]; ++y)
+            memcpy(mapped + footprints[mip].Offset + static_cast<size_t>(y) * footprints[mip].Footprint.RowPitch,
+                mipPixels[mip].data() + static_cast<size_t>(y) * mipWidths[mip] * 4,
+                static_cast<size_t>(rowSizes[mip]));
+    upload->Unmap(0, nullptr);
+
+    for(UINT mip = 0; mip < mipLevels; ++mip)
+    {
+        D3D12_TEXTURE_COPY_LOCATION destination = {};
+        destination.pResource = texture.resource.Get();
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        destination.SubresourceIndex = mip;
+        D3D12_TEXTURE_COPY_LOCATION source = {};
+        source.pResource = upload.Get();
+        source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        source.PlacedFootprint = footprints[mip];
+        m_commandList->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    }
+
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = texture.resource.Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &barrier);
+
+    texture.descriptorIndex = m_nextTextureDescriptor++;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = mipLevels;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = m_shaderVisibleHeap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += static_cast<SIZE_T>(texture.descriptorIndex) * m_shaderVisibleDescriptorSize;
+    m_device->CreateShaderResourceView(texture.resource.Get(), &srv, cpu);
+    m_uploadResources.push_back(upload);
+    descriptorIndex = texture.descriptorIndex;
+    return true;
+}
+
+bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount,
+    const uint32_t* indices, uint32_t indexCount, const float* viewProjection,
+    uint32_t textureId, bool uploadVertices)
+{
+    if(!m_initialized || !m_frameOpen || !indices || !viewProjection ||
+       !vertexCount || !indexCount || indexCount % 3 != 0 ||
+       (uploadVertices && !vertices) || (!uploadVertices && !m_hasFrameVertices)) return false;
 
     const UINT64 vertexBytes = static_cast<UINT64>(vertexCount) * sizeof(DX12Vertex);
     const UINT64 indexBytes = static_cast<UINT64>(indexCount) * sizeof(uint32_t);
-    if(vertexBytes > GeometryVertexCapacity || indexBytes > GeometryIndexCapacity)
+    if((uploadVertices && m_frameVertexOffset + vertexBytes > GeometryVertexCapacity) ||
+       m_frameIndexOffset + indexBytes > GeometryIndexCapacity)
     {
         setError("Submitted geometry exceeds per-frame upload buffer capacity");
         return false;
     }
 
-    memcpy(m_frameVertexMapped[m_frameIndex], vertices, static_cast<size_t>(vertexBytes));
-    memcpy(m_frameIndexMapped[m_frameIndex], indices, static_cast<size_t>(indexBytes));
+    if(uploadVertices)
+    {
+        m_currentVertexBaseOffset = m_frameVertexOffset;
+        memcpy(static_cast<uint8_t*>(m_frameVertexMapped[m_frameIndex]) + m_frameVertexOffset,
+            vertices, static_cast<size_t>(vertexBytes));
+        m_frameVertexOffset += vertexBytes;
+        m_hasFrameVertices = true;
+    }
+    memcpy(static_cast<uint8_t*>(m_frameIndexMapped[m_frameIndex]) + m_frameIndexOffset,
+        indices, static_cast<size_t>(indexBytes));
+
     float cameraConstants[28] = {};
     memcpy(cameraConstants, viewProjection, sizeof(float) * 16);
     cameraConstants[16] = 0.35f;
@@ -442,24 +654,38 @@ bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount
     cameraConstants[26] = 0.34f;
     memcpy(m_frameCameraMapped[m_frameIndex], cameraConstants, sizeof(cameraConstants));
 
+    UINT descriptorIndex = 0;
+    if(!ensureTextureUploaded(0, descriptorIndex)) return false;
+    if(textureId && !ensureTextureUploaded(textureId, descriptorIndex)) return false;
+    auto texture = m_textures.find(textureId);
+    if(texture == m_textures.end()) texture = m_textures.find(0);
+    if(texture != m_textures.end()) descriptorIndex = texture->second.descriptorIndex;
+    const UINT samplerIndex = texture != m_textures.end()
+        ? ((texture->second.clamp ? 3u : 0u) + (texture->second.mipmap ? m_textureFilterMode : 0u)) : 2u;
+
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
-    vbv.BufferLocation = m_frameVertexBuffers[m_frameIndex]->GetGPUVirtualAddress();
+    vbv.BufferLocation = m_frameVertexBuffers[m_frameIndex]->GetGPUVirtualAddress() + m_currentVertexBaseOffset;
     vbv.SizeInBytes = static_cast<UINT>(vertexBytes);
     vbv.StrideInBytes = sizeof(DX12Vertex);
 
     D3D12_INDEX_BUFFER_VIEW ibv = {};
-    ibv.BufferLocation = m_frameIndexBuffers[m_frameIndex]->GetGPUVirtualAddress();
+    ibv.BufferLocation = m_frameIndexBuffers[m_frameIndex]->GetGPUVirtualAddress() + m_frameIndexOffset;
     ibv.SizeInBytes = static_cast<UINT>(indexBytes);
     ibv.Format = DXGI_FORMAT_R32_UINT;
 
+    D3D12_GPU_DESCRIPTOR_HANDLE textureHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    textureHandle.ptr += static_cast<UINT64>(descriptorIndex) * m_shaderVisibleDescriptorSize;
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
     m_commandList->SetPipelineState(m_pipelineState.Get());
     m_commandList->SetGraphicsRootConstantBufferView(0,
         m_frameCameraBuffers[m_frameIndex]->GetGPUVirtualAddress());
+    m_commandList->SetGraphicsRootDescriptorTable(1, textureHandle);
+    m_commandList->SetGraphicsRoot32BitConstant(2, samplerIndex, 0);
     m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_commandList->IASetVertexBuffers(0, 1, &vbv);
     m_commandList->IASetIndexBuffer(&ibv);
     m_commandList->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+    m_frameIndexOffset += indexBytes;
     return true;
 }
 
@@ -469,10 +695,16 @@ bool DX12Renderer::drawTestTriangle()
     float identity[16] = {};
     identity[0] = identity[5] = identity[10] = identity[15] = 1.0f;
     memcpy(m_frameCameraMapped[m_frameIndex], identity, sizeof(identity));
+    UINT fallbackDescriptor = 0;
+    if(!ensureTextureUploaded(0, fallbackDescriptor)) return false;
+    D3D12_GPU_DESCRIPTOR_HANDLE fallbackHandle = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    fallbackHandle.ptr += static_cast<UINT64>(fallbackDescriptor) * m_shaderVisibleDescriptorSize;
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
     m_commandList->SetPipelineState(m_pipelineState.Get());
     m_commandList->SetGraphicsRootConstantBufferView(0,
         m_frameCameraBuffers[m_frameIndex]->GetGPUVirtualAddress());
+    m_commandList->SetGraphicsRootDescriptorTable(1, fallbackHandle);
+    m_commandList->SetGraphicsRoot32BitConstant(2, 0, 0);
     m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
     m_commandList->IASetIndexBuffer(&m_indexBufferView);
@@ -537,6 +769,10 @@ bool DX12Renderer::beginFrame(float red, float green, float blue, float alpha)
     const float clearColor[] = { red, green, blue, alpha };
     m_commandList->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
     m_commandList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    m_frameVertexOffset = 0;
+    m_frameIndexOffset = 0;
+    m_currentVertexBaseOffset = 0;
+    m_hasFrameVertices = false;
     m_frameOpen = true;
     return true;
 }
@@ -599,6 +835,10 @@ void DX12Renderer::shutdown()
     for(auto& allocator : m_commandAllocators) allocator.Reset();
     m_depthStencil.Reset();
     m_uploadResources.clear();
+    m_textures.clear();
+    m_nextTextureDescriptor = 0;
+    m_frameVertexOffset = m_frameIndexOffset = m_currentVertexBaseOffset = 0;
+    m_hasFrameVertices = false;
     for(UINT i = 0; i < FrameCount; ++i)
     {
         if(m_frameVertexBuffers[i] && m_frameVertexMapped[i]) m_frameVertexBuffers[i]->Unmap(0, nullptr);
