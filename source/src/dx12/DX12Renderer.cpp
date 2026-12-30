@@ -241,7 +241,7 @@ bool DX12Renderer::createGraphicsPipeline()
     D3D12_ROOT_PARAMETER rootParameters[3] = {};
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rootParameters[0].Descriptor.ShaderRegister = 0;
-    rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rootParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rootParameters[1].DescriptorTable.NumDescriptorRanges = 1;
     rootParameters[1].DescriptorTable.pDescriptorRanges = &textureRange;
@@ -611,6 +611,8 @@ bool DX12Renderer::ensureTextureUploaded(uint32_t textureId, UINT& descriptorInd
     cpu.ptr += static_cast<SIZE_T>(texture.descriptorIndex) * m_shaderVisibleDescriptorSize;
     m_device->CreateShaderResourceView(texture.resource.Get(), &srv, cpu);
     m_textureUploadResources[m_frameIndex].push_back(upload);
+    texture.pixels.clear();
+    texture.pixels.shrink_to_fit();
     descriptorIndex = texture.descriptorIndex;
     return true;
 }
