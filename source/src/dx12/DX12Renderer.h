@@ -16,6 +16,14 @@ struct DX12Vertex
     float normal[3];
 };
 
+struct DX12Material
+{
+    float baseColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float roughness = 0.8f;
+    float metallic = 0.0f;
+    float ambientOcclusion = 1.0f;
+};
+
 class DX12Renderer {
 public:
     DX12Renderer() = default;
@@ -31,7 +39,8 @@ public:
     bool drawTestTriangle();
     bool drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount,
         const uint32_t* indices, uint32_t indexCount, const float* viewProjection,
-        uint32_t textureId = 0, bool uploadVertices = true);
+        uint32_t textureId = 0, bool uploadVertices = true,
+        const DX12Material* material = nullptr);
     void registerTexture(uint32_t textureId, const void* rgbaPixels, uint32_t width,
         uint32_t height, uint32_t rowPitch, bool clamp, bool mipmap);
     void setTextureFilterMode(uint32_t mode) { m_textureFilterMode = mode > 2 ? 2 : mode; }
