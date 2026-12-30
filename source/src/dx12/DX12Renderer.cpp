@@ -207,11 +207,11 @@ bool DX12Renderer::createDepthStencil()
 bool DX12Renderer::createGraphicsPipeline()
 {
     static const char* shaderSource =
-        "cbuffer CameraConstants : register(b0) { row_major float4x4 viewProjection; };"
-        "struct VSInput { float3 position : POSITION; float4 color : COLOR; };"
-        "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; };"
-        "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; return o; }"
-        "float4 PSMain(PSInput input) : SV_TARGET { return input.color; }";
+        "cbuffer CameraConstants : register(b0) { row_major float4x4 viewProjection; float4 lightDirection; float4 lightColor; float4 ambientColor; };"
+        "struct VSInput { float3 position : POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
+        "struct PSInput { float4 position : SV_POSITION; float4 color : COLOR; float2 texcoord : TEXCOORD0; float3 normal : NORMAL; };"
+        "PSInput VSMain(VSInput input) { PSInput o; o.position=mul(float4(input.position,1.0f),viewProjection); o.color=input.color; o.texcoord=input.texcoord; o.normal=input.normal; return o; }"
+        "float4 PSMain(PSInput input) : SV_TARGET { float3 n=normalize(input.normal); float diffuse=saturate(dot(n,normalize(-lightDirection.xyz))); float3 lighting=ambientColor.rgb+lightColor.rgb*diffuse; return float4(input.color.rgb*lighting,input.color.a); }";
 
     ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
     HRESULT hr = D3DCompile(shaderSource, strlen(shaderSource), "DX12EmbeddedTriangle.hlsl",
@@ -247,6 +247,10 @@ bool DX12Renderer::createGraphicsPipeline()
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
           D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12,
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 28,
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 36,
           D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
     };
 
@@ -324,12 +328,12 @@ bool DX12Renderer::createDynamicGeometryBuffers()
 
 bool DX12Renderer::createTestGeometry()
 {
-    struct Vertex { float position[3]; float color[4]; };
+    struct Vertex { float position[3]; float color[4]; float texcoord[2]; float normal[3]; };
     const Vertex vertices[] =
     {
-        { {  0.0f,  0.55f, 0.5f }, { 1.0f, 0.25f, 0.18f, 1.0f } },
-        { {  0.55f, -0.45f, 0.5f }, { 0.2f, 0.85f, 0.4f, 1.0f } },
-        { { -0.55f, -0.45f, 0.5f }, { 0.2f, 0.55f, 1.0f, 1.0f } }
+        { {  0.0f,  0.55f, 0.5f }, { 1.0f, 0.25f, 0.18f, 1.0f }, { 0.5f, 0.0f }, { 0.0f, 0.0f, -1.0f } },
+        { {  0.55f, -0.45f, 0.5f }, { 0.2f, 0.85f, 0.4f, 1.0f }, { 1.0f, 1.0f }, { 0.0f, 0.0f, -1.0f } },
+        { { -0.55f, -0.45f, 0.5f }, { 0.2f, 0.55f, 1.0f, 1.0f }, { 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f } }
     };
     const uint16_t indices[] = { 0, 1, 2 };
 
@@ -425,7 +429,18 @@ bool DX12Renderer::drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount
 
     memcpy(m_frameVertexMapped[m_frameIndex], vertices, static_cast<size_t>(vertexBytes));
     memcpy(m_frameIndexMapped[m_frameIndex], indices, static_cast<size_t>(indexBytes));
-    memcpy(m_frameCameraMapped[m_frameIndex], viewProjection, sizeof(float) * 16);
+    float cameraConstants[28] = {};
+    memcpy(cameraConstants, viewProjection, sizeof(float) * 16);
+    cameraConstants[16] = 0.35f;
+    cameraConstants[17] = -0.8f;
+    cameraConstants[18] = 0.45f;
+    cameraConstants[20] = 0.85f;
+    cameraConstants[21] = 0.82f;
+    cameraConstants[22] = 0.78f;
+    cameraConstants[24] = 0.28f;
+    cameraConstants[25] = 0.30f;
+    cameraConstants[26] = 0.34f;
+    memcpy(m_frameCameraMapped[m_frameIndex], cameraConstants, sizeof(cameraConstants));
 
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = m_frameVertexBuffers[m_frameIndex]->GetGPUVirtualAddress();
