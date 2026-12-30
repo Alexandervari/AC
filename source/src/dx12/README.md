@@ -16,7 +16,7 @@ This is a Windows-only rendering backend migration. The existing Cube/OpenGL pat
 ## Current limitations
 
 - The DX12 game path now submits the Cube world's generated floor, ceiling and wall batches as indexed triangle geometry, and uses the active OpenGL projection/model-view matrices as the camera source.
-- World geometry is currently vertex-colour only. World textures, sky rendering, models, HUD, particles, water, shadows and other effects are not yet ported to DX12.
+- The world pass now carries UV coordinates and generated face normals, and uses an HLSL directional diffuse + ambient lighting shader. World textures are not yet sampled; sky rendering, models, HUD, particles, water, shadow maps and post-processing remain unported.
 - The legacy OpenGL renderer still runs to provide the existing game systems and to generate the current world geometry; its framebuffer is not presented in DX12 game mode.
 - The shader-visible descriptor heap is provisioned but does not yet have a descriptor allocator or resource views.
 - Device-loss recovery and a full resize/minimize regression pass remain outstanding.
@@ -35,4 +35,4 @@ The Cube world/map representation, visibility traversal, physics, networking, au
 
 The renderer now owns per-frame persistently mapped upload buffers for vertex data, 32-bit indices, and camera constants. The buffers are separated by swap-chain frame so CPU writes do not overwrite geometry still being consumed by the GPU. Geometry can be submitted with `drawGeometry` using `DX12Vertex` data, triangle-list indices, and a row-major row-vector view-projection matrix (16 floats). The initial test-triangle path remains available as a pipeline smoke test.
 
-The first world pass converts the engine's existing triangle, triangle-strip and quad batches into a triangle list before submission. Vertex positions and baked vertex-light colours are preserved; texture coordinates are intentionally not bound yet. The camera matrix is composed from the current OpenGL projection and model-view matrices, then adjusted for Direct3D clip-space depth and viewport orientation.
+The first world pass converts the engine's existing triangle, triangle-strip and quad batches into a triangle list before submission. Position, baked vertex colour and UV data are preserved; face normals are accumulated from submitted triangles for the initial directional-light shader. The camera matrix is composed from the current OpenGL projection and model-view matrices, then adjusted for Direct3D clip-space depth and viewport orientation.
