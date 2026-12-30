@@ -219,7 +219,7 @@ bool DX12Renderer::createHdrRenderTargets()
         srvHandle.ptr += static_cast<SIZE_T>(m_hdrDescriptorIndices[i]) * m_shaderVisibleDescriptorSize;
         m_device->CreateShaderResourceView(m_hdrRenderTargets[i].Get(), &srv, srvHandle);
     }
-    m_nextTextureDescriptor = FrameCount;
+    if(m_nextTextureDescriptor < FrameCount) m_nextTextureDescriptor = FrameCount;
     return true;
 }
 
@@ -237,8 +237,8 @@ bool DX12Renderer::createPostProcessPipeline()
         "float l=dot(c,float3(0.2126f,0.7152f,0.0722f));"
         "return c*saturate((l-1.0f)/max(l,0.0001f)); }"
         "float4 PSMain(VSOutput i) : SV_TARGET {"
-        "float2 t=float2(1.0f/float( max(1, (int)1 )),1.0f);"
-        "float2 stepUV=float2(0.0015f,0.0015f);"
+        "uint targetWidth,targetHeight; hdrTexture.GetDimensions(targetWidth,targetHeight);"
+        "float2 stepUV=1.5f/float2(max(targetWidth,1u),max(targetHeight,1u));"
         "float3 hdr=hdrTexture.Sample(linearClamp,i.uv).rgb;"
         "float3 bloom=BloomSample(i.uv+stepUV*float2(-1,-1),stepUV)*0.0625f;"
         "bloom+=BloomSample(i.uv+stepUV*float2(0,-1),stepUV)*0.125f;"
