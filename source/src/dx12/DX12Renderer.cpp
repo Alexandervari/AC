@@ -1,6 +1,7 @@
 #include "DX12Renderer.h"
 #ifdef _WIN32
 #include <d3dcompiler.h>
+#include <cstring>
 #endif
 #ifdef _WIN32
 using Microsoft::WRL::ComPtr;
@@ -292,8 +293,7 @@ bool DX12Renderer::createTestGeometry()
     uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
 
     auto createUploadedBuffer = [&](const void* data, UINT64 size,
-        D3D12_RESOURCE_STATES finalState, ComPtr<ID3D12Resource>& destination,
-        D3D12_RESOURCE_STATES)
+        D3D12_RESOURCE_STATES finalState, ComPtr<ID3D12Resource>& destination)
     {
         D3D12_RESOURCE_DESC desc = {};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -334,11 +334,9 @@ bool DX12Renderer::createTestGeometry()
     if(FAILED(hr)) { setError("Geometry command list reset failed"); return false; }
 
     if(!createUploadedBuffer(vertices, sizeof(vertices),
-        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, m_vertexBuffer,
-        D3D12_RESOURCE_STATE_COPY_DEST) ||
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, m_vertexBuffer) ||
        !createUploadedBuffer(indices, sizeof(indices),
-        D3D12_RESOURCE_STATE_INDEX_BUFFER, m_indexBuffer,
-        D3D12_RESOURCE_STATE_COPY_DEST))
+        D3D12_RESOURCE_STATE_INDEX_BUFFER, m_indexBuffer))
     {
         setError("GPU geometry buffer creation or upload failed");
         return false;
