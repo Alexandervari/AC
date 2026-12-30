@@ -58,6 +58,7 @@ private:
 
     HANDLE m_fenceEvent = nullptr;
     UINT64 m_fenceValues[FrameCount] = {};
+    UINT64 m_nextFenceValue = 1;
     UINT m_rtvDescriptorSize = 0;
     UINT m_dsvDescriptorSize = 0;
     UINT m_shaderVisibleDescriptorSize = 0;
