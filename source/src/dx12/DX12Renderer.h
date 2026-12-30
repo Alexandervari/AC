@@ -18,6 +18,7 @@ public:
     bool resize(uint32_t width, uint32_t height);
     bool beginFrame(float red, float green, float blue, float alpha = 1.0f);
     bool endFrame(bool vsync = true);
+    bool drawTestTriangle();
     void waitForGpu();
 
     bool isInitialized() const { return m_initialized; }
@@ -37,6 +38,8 @@ private:
     bool createSwapChain(HWND window, uint32_t width, uint32_t height);
     bool createRenderTargets();
     bool createDepthStencil();
+    bool createGraphicsPipeline();
+    bool createTestGeometry();
     bool moveToNextFrame();
     void setError(const char* message);
 
@@ -55,6 +58,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_renderTargets[FrameCount];
     Microsoft::WRL::ComPtr<ID3D12Resource> m_depthStencil;
     Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pipelineState;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_vertexBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_indexBuffer;
+    D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
+    D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
 
     HANDLE m_fenceEvent = nullptr;
     UINT64 m_fenceValues[FrameCount] = {};
