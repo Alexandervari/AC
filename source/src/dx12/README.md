@@ -1,6 +1,6 @@
-# DirectX 12 renderer foundation
+# DirectX 12 world-rendering migration
 
-This is a Windows-only rendering backend foundation. The existing Cube/OpenGL renderer remains available and is still the normal game renderer. The DX12 path is selected explicitly with `--renderer=dx12` and currently runs as a standalone backend preview.
+This is a Windows-only rendering backend migration. The existing Cube/OpenGL path remains the fallback. Use `--renderer=dx12` to run the game with the first DX12 world-geometry pass, or `--renderer=dx12-preview` to open the standalone triangle smoke test.
 
 ## Implemented foundation
 
@@ -15,23 +15,24 @@ This is a Windows-only rendering backend foundation. The existing Cube/OpenGL re
 
 ## Current limitations
 
-- The preview still clears the frame; it does not draw AssaultCube world geometry, models, HUD or effects.
+- The DX12 game path now submits the Cube world's generated floor, ceiling and wall batches as indexed triangle geometry, and uses the active OpenGL projection/model-view matrices as the camera source.
+- World geometry is currently vertex-colour only. World textures, sky rendering, models, HUD, particles, water, shadows and other effects are not yet ported to DX12.
+- The legacy OpenGL renderer still runs to provide the existing game systems and to generate the current world geometry; its framebuffer is not presented in DX12 game mode.
 - The shader-visible descriptor heap is provisioned but does not yet have a descriptor allocator or resource views.
-- Runtime HLSL compilation via D3DCompile, a minimal root signature, a graphics PSO, vertex/index GPU buffers and staging uploads are now implemented for the first indexed triangle.
-- The first triangle is a pipeline validation primitive only; game-world geometry submission and texture streaming are still outstanding.
-- The renderer is not yet connected to the game's world traversal or existing render submission code.
 - Device-loss recovery and a full resize/minimize regression pass remain outstanding.
+- The DX12 game path has not yet been built or run through a full map/gameplay test; this must be verified on Windows.
 
 ## Migration plan
 
-1. Expand the initial GPU buffer helper into reusable resource and descriptor allocators.
-2. Add a DX12 world-geometry submission layer and port Cube world surfaces.
-3. Port texture loading/binding, materials and world visibility integration.
-4. Port models, animation, lighting, shadows, water, particles, HUD and text.
-5. Keep OpenGL as a fallback until visual parity, map-editor behavior and gameplay regression tests pass.
+1. Port world texture loading/binding and sky rendering.
+2. Port models, animation, lighting, shadows, water, particles, HUD and text.
+3. Replace the temporary OpenGL matrix readback with a native DX12 camera constant update.
+4. Keep OpenGL as a fallback until visual parity, map-editor behavior and gameplay regression tests pass.
 
 The Cube world/map representation, visibility traversal, physics, networking, audio and gameplay systems remain unchanged during the renderer migration.
 
 ## Dynamic geometry submission
 
 The renderer now owns per-frame persistently mapped upload buffers for vertex data, 32-bit indices, and camera constants. The buffers are separated by swap-chain frame so CPU writes do not overwrite geometry still being consumed by the GPU. Geometry can be submitted with `drawGeometry` using `DX12Vertex` data, triangle-list indices, and a row-major row-vector view-projection matrix (16 floats). The initial test-triangle path remains available as a pipeline smoke test.
+
+The first world pass converts the engine's existing triangle, triangle-strip and quad batches into a triangle list before submission. Vertex positions and baked vertex-light colours are preserved; texture coordinates are intentionally not bound yet. The camera matrix is composed from the current OpenGL projection and model-view matrices, then adjusted for Direct3D clip-space depth and viewport orientation.
