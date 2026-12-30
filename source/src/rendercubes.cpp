@@ -124,6 +124,44 @@ static void dx12DrawWorldGeometry()
         destination.color[1] = source[i].g / 255.0f;
         destination.color[2] = source[i].b / 255.0f;
         destination.color[3] = source[i].a / 255.0f;
+        destination.texcoord[0] = source[i].u;
+        destination.texcoord[1] = source[i].v;
+        destination.normal[0] = destination.normal[1] = destination.normal[2] = 0.0f;
+    }
+
+    for(std::size_t i = 0; i + 2 < indices.size(); i += 3)
+    {
+        DX12Vertex &a = vertices[indices[i]];
+        DX12Vertex &b = vertices[indices[i + 1]];
+        DX12Vertex &c = vertices[indices[i + 2]];
+        const float abx = b.position[0] - a.position[0];
+        const float aby = b.position[1] - a.position[1];
+        const float abz = b.position[2] - a.position[2];
+        const float acx = c.position[0] - a.position[0];
+        const float acy = c.position[1] - a.position[1];
+        const float acz = c.position[2] - a.position[2];
+        const float nx = aby * acz - abz * acy;
+        const float ny = abz * acx - abx * acz;
+        const float nz = abx * acy - aby * acx;
+        for(int j = 0; j < 3; ++j)
+        {
+            DX12Vertex &v = vertices[indices[i + j]];
+            v.normal[0] += nx;
+            v.normal[1] += ny;
+            v.normal[2] += nz;
+        }
+    }
+    for(std::size_t i = 0; i < vertices.size(); ++i)
+    {
+        DX12Vertex &v = vertices[i];
+        const float length = sqrtf(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+        if(length > 1e-6f)
+        {
+            v.normal[0] /= length;
+            v.normal[1] /= length;
+            v.normal[2] /= length;
+        }
+        else v.normal[2] = 1.0f;
     }
 
     float projection[16], modelview[16], viewProjection[16];
