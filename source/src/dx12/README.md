@@ -36,3 +36,12 @@ The Cube world/map representation, visibility traversal, physics, networking, au
 The renderer now owns per-frame persistently mapped upload buffers for vertex data, 32-bit indices, and camera constants. The buffers are separated by swap-chain frame so CPU writes do not overwrite geometry still being consumed by the GPU. Geometry can be submitted with `drawGeometry` using `DX12Vertex` data, triangle-list indices, and a row-major row-vector view-projection matrix (16 floats). The initial test-triangle path remains available as a pipeline smoke test.
 
 The first world pass converts the engine's existing triangle, triangle-strip and quad batches into a triangle list before submission. Position, baked vertex colour and UV data are preserved; face normals are accumulated from submitted triangles for the initial directional-light shader. The camera matrix is composed from the current OpenGL projection and model-view matrices, then adjusted for Direct3D clip-space depth and viewport orientation.
+
+
+## HDR and bloom post-processing
+
+- The DX12 world pass now renders into per-frame R16G16B16A16_FLOAT targets rather than directly into the swap-chain buffers.
+- The world PBR shader preserves linear HDR lighting values; the final full-screen pass applies an ACES-style tone map and gamma conversion.
+- A lightweight thresholded bloom contribution is sampled in the final pass before tone mapping.
+- HDR resources and SRVs are recreated on resize, and the two frame targets remain isolated by swap-chain frame index.
+- Dynamic shadow maps are not yet enabled. The current world submission sends batches directly to the color pass and does not retain a complete frame geometry list for a correctly ordered shadow-depth pass. The next renderer step is a frame geometry queue and native world/light camera matrices, followed by shadow depth rendering and shadow sampling.

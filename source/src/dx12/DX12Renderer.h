@@ -64,6 +64,8 @@ private:
     bool createCommandObjects();
     bool createSwapChain(HWND window, uint32_t width, uint32_t height);
     bool createRenderTargets();
+    bool createHdrRenderTargets();
+    bool createPostProcessPipeline();
     bool createDepthStencil();
     bool createGraphicsPipeline();
     bool createTestGeometry();
@@ -100,6 +102,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_commandAllocators[FrameCount];
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_commandList;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_renderTargets[FrameCount];
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_hdrRenderTargets[FrameCount];
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_hdrRtvHeap;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> m_postProcessRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_postProcessPipelineState;
+    UINT m_hdrDescriptorIndices[FrameCount] = {};
     Microsoft::WRL::ComPtr<ID3D12Resource> m_depthStencil;
     Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;

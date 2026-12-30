@@ -42,8 +42,9 @@ bool DX12Renderer::initialize(HWND window, uint32_t width, uint32_t height, bool
     m_height = height;
     if(!createDevice() || !createCommandObjects() ||
        !createSwapChain(window, width, height) ||
-       !createRenderTargets() || !createDepthStencil() ||
-       !createGraphicsPipeline() || !createDynamicGeometryBuffers() || !createTestGeometry())
+       !createRenderTargets() || !createHdrRenderTargets() || !createDepthStencil() ||
+       !createGraphicsPipeline() || !createPostProcessPipeline() ||
+       !createDynamicGeometryBuffers() || !createTestGeometry())
     {
         shutdown();
         return false;
@@ -164,6 +165,162 @@ bool DX12Renderer::createRenderTargets()
     return true;
 }
 
+ 
+bool DX12Renderer::createHdrRenderTargets()
+{
+    if(!m_hdrRtvHeap)
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC heapDesc = {};
+        heapDesc.NumDescriptors = FrameCount;
+        heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        HRESULT hr = m_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&m_hdrRtvHeap));
+        if(FAILED(hr)) { setError("Create HDR RTV descriptor heap failed"); return false; }
+    }
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_hdrRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for(UINT i = 0; i < FrameCount; ++i)
+    {
+        D3D12_RESOURCE_DESC desc = {};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = m_width;
+        desc.Height = m_height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+        D3D12_HEAP_PROPERTIES heap = {};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+
+        D3D12_CLEAR_VALUE clear = {};
+        clear.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        clear.Color[0] = clear.Color[1] = clear.Color[2] = 0.0f;
+        clear.Color[3] = 1.0f;
+
+        HRESULT hr = m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
+            &desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+            IID_PPV_ARGS(&m_hdrRenderTargets[i]));
+        if(FAILED(hr)) { setError("Create HDR render target failed"); return false; }
+
+        m_device->CreateRenderTargetView(m_hdrRenderTargets[i].Get(), nullptr, rtv);
+        rtv.ptr += m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+        m_hdrDescriptorIndices[i] = i;
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels = 1;
+        D3D12_CPU_DESCRIPTOR_HANDLE srvHandle = m_shaderVisibleHeap->GetCPUDescriptorHandleForHeapStart();
+        srvHandle.ptr += static_cast<SIZE_T>(m_hdrDescriptorIndices[i]) * m_shaderVisibleDescriptorSize;
+        m_device->CreateShaderResourceView(m_hdrRenderTargets[i].Get(), &srv, srvHandle);
+    }
+    m_nextTextureDescriptor = FrameCount;
+    return true;
+}
+
+bool DX12Renderer::createPostProcessPipeline()
+{
+    static const char* shader =
+        "Texture2D hdrTexture : register(t0);"
+        "SamplerState linearClamp : register(s0);"
+        "struct VSOutput { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };"
+        "VSOutput VSMain(uint vertexId : SV_VertexID) {"
+        "float2 p=float2((vertexId<<1)&2,vertexId&2);"
+        "VSOutput o; o.position=float4(p.x*2.0f-1.0f,1.0f-p.y*2.0f,0.0f,1.0f); o.uv=p; return o; }"
+        "float3 BloomSample(float2 uv,float2 texel) {"
+        "float3 c=hdrTexture.Sample(linearClamp,uv).rgb;"
+        "float l=dot(c,float3(0.2126f,0.7152f,0.0722f));"
+        "return c*saturate((l-1.0f)/max(l,0.0001f)); }"
+        "float4 PSMain(VSOutput i) : SV_TARGET {"
+        "float2 t=float2(1.0f/float( max(1, (int)1 )),1.0f);"
+        "float2 stepUV=float2(0.0015f,0.0015f);"
+        "float3 hdr=hdrTexture.Sample(linearClamp,i.uv).rgb;"
+        "float3 bloom=BloomSample(i.uv+stepUV*float2(-1,-1),stepUV)*0.0625f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(0,-1),stepUV)*0.125f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(1,-1),stepUV)*0.0625f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(-1,0),stepUV)*0.125f;"
+        "bloom+=BloomSample(i.uv,stepUV)*0.25f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(1,0),stepUV)*0.125f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(-1,1),stepUV)*0.0625f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(0,1),stepUV)*0.125f;"
+        "bloom+=BloomSample(i.uv+stepUV*float2(1,1),stepUV)*0.0625f;"
+        "float3 x=max(hdr+bloom*0.65f,0.0f);"
+        "float3 mapped=saturate((x*(2.51f*x+0.03f))/(x*(2.43f*x+0.59f)+0.14f));"
+        "return float4(pow(mapped,1.0f/2.2f),1.0f); }";
+
+    ComPtr<ID3DBlob> vs, ps, errors;
+    HRESULT hr = D3DCompile(shader, strlen(shader), "DX12PostProcess.hlsl",
+        nullptr, nullptr, "VSMain", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs, &errors);
+    if(FAILED(hr)) { setError("Post-process vertex shader compilation failed"); return false; }
+    errors.Reset();
+    hr = D3DCompile(shader, strlen(shader), "DX12PostProcess.hlsl",
+        nullptr, nullptr, "PSMain", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, &errors);
+    if(FAILED(hr)) { setError("Post-process pixel shader compilation failed"); return false; }
+
+    D3D12_DESCRIPTOR_RANGE range = {};
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1;
+    range.BaseShaderRegister = 0;
+    range.OffsetInDescriptorsFromTableStart = 0;
+    D3D12_ROOT_PARAMETER parameter = {};
+    parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameter.DescriptorTable.NumDescriptorRanges = 1;
+    parameter.DescriptorTable.pDescriptorRanges = &range;
+    parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC sampler = {};
+    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.MaxAnisotropy = 1;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sampler.MinLOD = 0.0f;
+    sampler.MaxLOD = D3D12_FLOAT32_MAX;
+    sampler.ShaderRegister = 0;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rootDesc = {};
+    rootDesc.NumParameters = 1;
+    rootDesc.pParameters = &parameter;
+    rootDesc.NumStaticSamplers = 1;
+    rootDesc.pStaticSamplers = &sampler;
+    ComPtr<ID3DBlob> serialized, rootErrors;
+    hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &rootErrors);
+    if(FAILED(hr)) { setError("Post-process root signature serialization failed"); return false; }
+    hr = m_device->CreateRootSignature(0, serialized->GetBufferPointer(),
+        serialized->GetBufferSize(), IID_PPV_ARGS(&m_postProcessRootSignature));
+    if(FAILED(hr)) { setError("Create post-process root signature failed"); return false; }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
+    pso.pRootSignature = m_postProcessRootSignature.Get();
+    pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+    pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+    pso.BlendState.AlphaToCoverageEnable = FALSE;
+    pso.BlendState.IndependentBlendEnable = FALSE;
+    D3D12_RENDER_TARGET_BLEND_DESC blend = {};
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    for(UINT i = 0; i < 8; ++i) pso.BlendState.RenderTarget[i] = blend;
+    pso.SampleMask = UINT_MAX;
+    pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso.RasterizerState.DepthClipEnable = TRUE;
+    pso.DepthStencilState.DepthEnable = FALSE;
+    pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    pso.DepthStencilState.StencilEnable = FALSE;
+    pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    pso.SampleDesc.Count = 1;
+    hr = m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&m_postProcessPipelineState));
+    if(FAILED(hr)) { setError("Create post-process pipeline state failed"); return false; }
+    return true;
+}
+
 bool DX12Renderer::createDepthStencil()
 {
     if(!m_dsvHeap)
@@ -237,7 +394,7 @@ bool DX12Renderer::createGraphicsPipeline()
         "float ndl=max(dot(n,l),0.0f); float ndv=max(dot(n,v),0.001f); float3 f=FresnelSchlick(max(dot(h,v),0.0f),f0);"
         "float d=DistributionGGX(n,h,roughness); float g=GeometrySmith(n,v,l,roughness); float3 specular=(d*g*f)/max(4.0f*ndv*max(dot(n,l),0.001f),0.001f);"
         "float3 kd=(1.0f-f)*(1.0f-metallic); float3 radiance=lightColor.rgb; float3 direct=(kd*albedo/3.14159265f+specular)*radiance*ndl;"
-        "float3 ambient=ambientColor.rgb*albedo*(1.0f-metallic)*ao; float3 color=ambient+direct; color=color/(color+1.0f); color=pow(saturate(color),1.0f/2.2f);"
+        "float3 ambient=ambientColor.rgb*albedo*(1.0f-metallic)*ao; float3 color=ambient+direct;"
         "return float4(color,input.color.a*texel.a*baseColorFactor.a); }";
 
     ComPtr<ID3DBlob> vertexShader, pixelShader, errors;
@@ -779,6 +936,7 @@ bool DX12Renderer::resize(uint32_t width, uint32_t height)
 
     waitForGpu();
     for(auto& target : m_renderTargets) target.Reset();
+    for(auto& target : m_hdrRenderTargets) target.Reset();
     m_depthStencil.Reset();
 
     HRESULT hr = m_swapChain->ResizeBuffers(FrameCount, width, height, DXGI_FORMAT_UNKNOWN, 0);
@@ -786,7 +944,7 @@ bool DX12Renderer::resize(uint32_t width, uint32_t height)
 
     m_width = width;
     m_height = height;
-    if(!createRenderTargets() || !createDepthStencil()) return false;
+    if(!createRenderTargets() || !createHdrRenderTargets() || !createDepthStencil()) return false;
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
     return true;
 }
@@ -803,19 +961,18 @@ bool DX12Renderer::beginFrame(float red, float green, float blue, float alpha)
 
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = m_renderTargets[m_frameIndex].Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    barrier.Transition.pResource = m_hdrRenderTargets[m_frameIndex].Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     m_commandList->ResourceBarrier(1, &barrier);
 
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_hdrRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += static_cast<SIZE_T>(m_frameIndex) *
+        m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
 
     D3D12_VIEWPORT viewport = {};
-    viewport.TopLeftX = 0.0f;
-    viewport.TopLeftY = 0.0f;
     viewport.Width = static_cast<float>(m_width);
     viewport.Height = static_cast<float>(m_height);
     viewport.MinDepth = 0.0f;
@@ -842,13 +999,46 @@ bool DX12Renderer::endFrame(bool vsync)
 {
     if(!m_initialized || !m_frameOpen) return false;
 
-    D3D12_RESOURCE_BARRIER barrier = {};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = m_renderTargets[m_frameIndex].Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    m_commandList->ResourceBarrier(1, &barrier);
+    D3D12_RESOURCE_BARRIER barriers[2] = {};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = m_hdrRenderTargets[m_frameIndex].Get();
+    barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = m_renderTargets[m_frameIndex].Get();
+    barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(2, barriers);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE outputRtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    outputRtv.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
+    m_commandList->OMSetRenderTargets(1, &outputRtv, FALSE, nullptr);
+    D3D12_VIEWPORT viewport = {};
+    viewport.Width = static_cast<float>(m_width);
+    viewport.Height = static_cast<float>(m_height);
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+    D3D12_RECT scissor = { 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
+    m_commandList->RSSetViewports(1, &viewport);
+    m_commandList->RSSetScissorRects(1, &scissor);
+
+    D3D12_GPU_DESCRIPTOR_HANDLE hdrSrv = m_shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+    hdrSrv.ptr += static_cast<UINT64>(m_hdrDescriptorIndices[m_frameIndex]) * m_shaderVisibleDescriptorSize;
+    m_commandList->SetGraphicsRootSignature(m_postProcessRootSignature.Get());
+    m_commandList->SetPipelineState(m_postProcessPipelineState.Get());
+    m_commandList->SetGraphicsRootDescriptorTable(0, hdrSrv);
+    m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_commandList->DrawInstanced(3, 1, 0, 0);
+
+    D3D12_RESOURCE_BARRIER presentBarrier = {};
+    presentBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    presentBarrier.Transition.pResource = m_renderTargets[m_frameIndex].Get();
+    presentBarrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    presentBarrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+    presentBarrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &presentBarrier);
 
     HRESULT hr = m_commandList->Close();
     if(FAILED(hr)) { setError("Command list Close failed"); m_frameOpen = false; return false; }
@@ -893,12 +1083,17 @@ void DX12Renderer::shutdown()
     if(m_fenceEvent) { CloseHandle(m_fenceEvent); m_fenceEvent = nullptr; }
 
     for(auto& target : m_renderTargets) target.Reset();
+    for(auto& target : m_hdrRenderTargets) target.Reset();
     for(auto& allocator : m_commandAllocators) allocator.Reset();
+    m_postProcessPipelineState.Reset();
+    m_postProcessRootSignature.Reset();
+    m_hdrRtvHeap.Reset();
     m_depthStencil.Reset();
     m_uploadResources.clear();
     for(auto& uploads : m_textureUploadResources) uploads.clear();
     m_textures.clear();
     m_nextTextureDescriptor = 0;
+    m_hdrDescriptorIndices[0] = m_hdrDescriptorIndices[1] = 0;
     m_frameVertexOffset = m_frameIndexOffset = m_currentVertexBaseOffset = 0;
     m_hasFrameVertices = false;
     for(UINT i = 0; i < FrameCount; ++i)
