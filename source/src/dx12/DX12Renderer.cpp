@@ -289,8 +289,12 @@ bool DX12Renderer::createTestGeometry()
 
     D3D12_HEAP_PROPERTIES defaultHeap = {};
     defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    defaultHeap.CreationNodeMask = 1;
+    defaultHeap.VisibleNodeMask = 1;
     D3D12_HEAP_PROPERTIES uploadHeap = {};
     uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    uploadHeap.CreationNodeMask = 1;
+    uploadHeap.VisibleNodeMask = 1;
 
     auto createUploadedBuffer = [&](const void* data, UINT64 size,
         D3D12_RESOURCE_STATES finalState, ComPtr<ID3D12Resource>& destination)
