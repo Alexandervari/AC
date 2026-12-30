@@ -99,6 +99,9 @@ SDL_GLContext glcontext = 0;
 #ifdef _WIN32
 static bool dx12previewrequested = false;
 static bool dx12previewcompleted = false;
+static bool dx12gamerequested = false;
+static DX12Renderer dx12GameRendererStorage;
+DX12Renderer *dx12GameRenderer = nullptr;
 #endif
 
 VAR(screenw, 1, 0, 0);   // actual current resolution of screen/window
@@ -711,10 +714,43 @@ void setupscreen(int &useddepthbits, int &usedfsaa)
     usedfsaa = config&2 ? fsaa : 0;
 }
 
+#ifdef _WIN32
+static void initializeDX12GameRenderer()
+{
+    if(!dx12gamerequested) return;
+    if(dx12GameRendererStorage.isInitialized()) dx12GameRendererStorage.shutdown();
+
+    SDL_SysWMinfo wmInfo;
+    SDL_VERSION(&wmInfo.version);
+    if(!SDL_GetWindowWMInfo(screen, &wmInfo) || wmInfo.subsystem != SDL_SYSWM_WINDOWS)
+        fatal("Unable to obtain Win32 HWND for the DirectX 12 game renderer");
+
+    int width = 0, height = 0;
+    SDL_GL_GetDrawableSize(screen, &width, &height);
+    if(width <= 0 || height <= 0)
+    {
+        width = screenw > 0 ? screenw : scr_w;
+        height = screenh > 0 ? screenh : scr_h;
+    }
+    if(!dx12GameRendererStorage.initialize(wmInfo.info.win.window,
+        (uint32_t)width, (uint32_t)height))
+        fatal("DirectX 12 game renderer initialization failed: %s",
+            dx12GameRendererStorage.lastError());
+    dx12GameRenderer = &dx12GameRendererStorage;
+}
+#endif
+
 extern int hirestextures;
 
 void resetgl()
 {
+#ifdef _WIN32
+    if(dx12GameRenderer)
+    {
+        dx12GameRendererStorage.shutdown();
+        dx12GameRenderer = nullptr;
+    }
+#endif
     clearchanges(CHANGE_GFX);
 
     loadingscreen();
@@ -735,6 +771,9 @@ void resetgl()
     int useddepthbits = 0, usedfsaa = 0;
     setupscreen(useddepthbits, usedfsaa);
     gl_init(screenw, screenh, useddepthbits, usedfsaa);
+#ifdef _WIN32
+    initializeDX12GameRenderer();
+#endif
 
     extern void reloadfonts();
     extern Texture *startscreen;
@@ -1324,6 +1363,10 @@ int main(int argc, char **argv)
                     }
                     else if(!strcmp(argv[i], "--renderer=dx12"))
                     {
+                        dx12gamerequested = true;
+                    }
+                    else if(!strcmp(argv[i], "--renderer=dx12-preview"))
+                    {
                         dx12previewrequested = true;
                     }
                     else if(!strncmp(argv[i], "--mod=", 6))
@@ -1632,7 +1675,33 @@ int main(int argc, char **argv)
         computeraytable(camera1->o.x, camera1->o.y, dynfov());
         if(frames>3 && !minimized)
         {
+#ifdef _WIN32
+            bool dx12FrameOpen = false;
+            if(dx12GameRenderer)
+            {
+                int drawableWidth = 0, drawableHeight = 0;
+                SDL_GL_GetDrawableSize(screen, &drawableWidth, &drawableHeight);
+                if(drawableWidth > 0 && drawableHeight > 0 &&
+                   (drawableWidth != (int)dx12GameRenderer->width() ||
+                    drawableHeight != (int)dx12GameRenderer->height()))
+                {
+                    if(!dx12GameRenderer->resize((uint32_t)drawableWidth, (uint32_t)drawableHeight))
+                        fatal("DirectX 12 resize failed: %s", dx12GameRenderer->lastError());
+                }
+                if(!dx12GameRenderer->beginFrame(0.075f, 0.095f, 0.12f, 1.0f))
+                    fatal("DirectX 12 beginFrame failed: %s", dx12GameRenderer->lastError());
+                dx12FrameOpen = true;
+            }
+#endif
             gl_drawframe(screenw, screenh, fps<lowfps ? fps/lowfps : (fps>highfps ? fps/highfps : 1.0f), fps, elapsed);
+#ifdef _WIN32
+            if(dx12FrameOpen)
+            {
+                if(!dx12GameRenderer->endFrame(vsync != 0))
+                    fatal("DirectX 12 endFrame failed: %s", dx12GameRenderer->lastError());
+            }
+            else
+#endif
             if(frames>4) SDL_GL_SwapWindow(screen);
         }
 
