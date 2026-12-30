@@ -7,6 +7,12 @@
 #include <wrl/client.h>
 #include <windows.h>
 
+struct DX12Vertex
+{
+    float position[3];
+    float color[4];
+};
+
 class DX12Renderer {
 public:
     DX12Renderer() = default;
@@ -20,6 +26,8 @@ public:
     bool beginFrame(float red, float green, float blue, float alpha = 1.0f);
     bool endFrame(bool vsync = true);
     bool drawTestTriangle();
+    bool drawGeometry(const DX12Vertex* vertices, uint32_t vertexCount,
+        const uint32_t* indices, uint32_t indexCount, const float* viewProjection);
     void waitForGpu();
 
     bool isInitialized() const { return m_initialized; }
@@ -41,11 +49,14 @@ private:
     bool createDepthStencil();
     bool createGraphicsPipeline();
     bool createTestGeometry();
+    bool createDynamicGeometryBuffers();
     bool moveToNextFrame();
     void setError(const char* message);
 
     static constexpr UINT FrameCount = 2;
     static constexpr UINT ShaderVisibleDescriptorCount = 1024;
+    static constexpr UINT64 GeometryVertexCapacity = 4 * 1024 * 1024;
+    static constexpr UINT64 GeometryIndexCapacity = 2 * 1024 * 1024;
 
     Microsoft::WRL::ComPtr<IDXGIFactory6> m_factory;
     Microsoft::WRL::ComPtr<ID3D12Device> m_device;
@@ -63,6 +74,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pipelineState;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_vertexBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_indexBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_frameVertexBuffers[FrameCount];
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_frameIndexBuffers[FrameCount];
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_frameCameraBuffers[FrameCount];
+    void* m_frameVertexMapped[FrameCount] = {};
+    void* m_frameIndexMapped[FrameCount] = {};
+    void* m_frameCameraMapped[FrameCount] = {};
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_uploadResources;
     D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
     D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
