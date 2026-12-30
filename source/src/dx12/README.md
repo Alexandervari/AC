@@ -17,17 +17,17 @@ This is a Windows-only rendering backend foundation. The existing Cube/OpenGL re
 
 - The preview still clears the frame; it does not draw AssaultCube world geometry, models, HUD or effects.
 - The shader-visible descriptor heap is provisioned but does not yet have a descriptor allocator or resource views.
-- Root signatures, graphics pipeline state objects, HLSL compilation, upload buffers and texture streaming are not implemented yet.
+- Runtime HLSL compilation via D3DCompile, a minimal root signature, a graphics PSO, vertex/index GPU buffers and staging uploads are now implemented for the first indexed triangle.
+- The first triangle is a pipeline validation primitive only; game-world geometry submission and texture streaming are still outstanding.
 - The renderer is not yet connected to the game's world traversal or existing render submission code.
 - Device-loss recovery and a full resize/minimize regression pass remain outstanding.
 
 ## Migration plan
 
-1. Complete resource/descriptor allocation, upload buffers and shader compilation.
-2. Build the first HLSL pipeline and draw a test triangle through the DX12 command list.
-3. Add a DX12 world-geometry submission layer and port Cube world surfaces.
-4. Port texture loading/binding, materials and world visibility integration.
-5. Port models, animation, lighting, shadows, water, particles, HUD and text.
-6. Keep OpenGL as a fallback until visual parity, map-editor behavior and gameplay regression tests pass.
+1. Expand the initial GPU buffer helper into reusable resource and descriptor allocators.
+2. Add a DX12 world-geometry submission layer and port Cube world surfaces.
+3. Port texture loading/binding, materials and world visibility integration.
+4. Port models, animation, lighting, shadows, water, particles, HUD and text.
+5. Keep OpenGL as a fallback until visual parity, map-editor behavior and gameplay regression tests pass.
 
 The Cube world/map representation, visibility traversal, physics, networking, audio and gameplay systems remain unchanged during the renderer migration.
