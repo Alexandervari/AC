@@ -100,6 +100,7 @@ private:
     void* m_frameIndexMapped[FrameCount] = {};
     void* m_frameCameraMapped[FrameCount] = {};
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_uploadResources;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_textureUploadResources[FrameCount];
     std::unordered_map<uint32_t, TextureEntry> m_textures;
     UINT m_nextTextureDescriptor = 0;
     UINT64 m_frameVertexOffset = 0;

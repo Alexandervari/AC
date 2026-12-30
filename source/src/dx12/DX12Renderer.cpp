@@ -608,7 +608,7 @@ bool DX12Renderer::ensureTextureUploaded(uint32_t textureId, UINT& descriptorInd
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = m_shaderVisibleHeap->GetCPUDescriptorHandleForHeapStart();
     cpu.ptr += static_cast<SIZE_T>(texture.descriptorIndex) * m_shaderVisibleDescriptorSize;
     m_device->CreateShaderResourceView(texture.resource.Get(), &srv, cpu);
-    m_uploadResources.push_back(upload);
+    m_textureUploadResources[m_frameIndex].push_back(upload);
     descriptorIndex = texture.descriptorIndex;
     return true;
 }
@@ -737,6 +737,7 @@ bool DX12Renderer::beginFrame(float red, float green, float blue, float alpha)
 
     HRESULT hr = m_commandAllocators[m_frameIndex]->Reset();
     if(FAILED(hr)) { setError("Command allocator Reset failed"); return false; }
+    m_textureUploadResources[m_frameIndex].clear();
     hr = m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr);
     if(FAILED(hr)) { setError("Command list Reset failed"); return false; }
 
@@ -835,6 +836,7 @@ void DX12Renderer::shutdown()
     for(auto& allocator : m_commandAllocators) allocator.Reset();
     m_depthStencil.Reset();
     m_uploadResources.clear();
+    for(auto& uploads : m_textureUploadResources) uploads.clear();
     m_textures.clear();
     m_nextTextureDescriptor = 0;
     m_frameVertexOffset = m_frameIndexOffset = m_currentVertexBaseOffset = 0;
