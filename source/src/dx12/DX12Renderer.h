@@ -12,34 +12,58 @@ public:
     ~DX12Renderer();
     DX12Renderer(const DX12Renderer&) = delete;
     DX12Renderer& operator=(const DX12Renderer&) = delete;
+
     bool initialize(HWND window, uint32_t width, uint32_t height, bool enableDebugLayer = false);
     void shutdown();
+    bool resize(uint32_t width, uint32_t height);
     bool beginFrame(float red, float green, float blue, float alpha = 1.0f);
     bool endFrame(bool vsync = true);
     void waitForGpu();
+
     bool isInitialized() const { return m_initialized; }
     const char* lastError() const { return m_lastError; }
+    ID3D12Device* device() const { return m_device.Get(); }
+    ID3D12GraphicsCommandList* commandList() const { return m_commandList.Get(); }
+    ID3D12CommandQueue* commandQueue() const { return m_commandQueue.Get(); }
+    ID3D12DescriptorHeap* shaderVisibleHeap() const { return m_shaderVisibleHeap.Get(); }
+    UINT shaderVisibleDescriptorSize() const { return m_shaderVisibleDescriptorSize; }
+    UINT frameIndex() const { return m_frameIndex; }
+    uint32_t width() const { return m_width; }
+    uint32_t height() const { return m_height; }
+
 private:
     bool createDevice();
     bool createCommandObjects();
     bool createSwapChain(HWND window, uint32_t width, uint32_t height);
     bool createRenderTargets();
+    bool createDepthStencil();
     bool moveToNextFrame();
     void setError(const char* message);
+
     static constexpr UINT FrameCount = 2;
+    static constexpr UINT ShaderVisibleDescriptorCount = 1024;
+
     Microsoft::WRL::ComPtr<IDXGIFactory6> m_factory;
     Microsoft::WRL::ComPtr<ID3D12Device> m_device;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> m_swapChain;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_dsvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_shaderVisibleHeap;
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_commandAllocators[FrameCount];
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_commandList;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_renderTargets[FrameCount];
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_depthStencil;
     Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
+
     HANDLE m_fenceEvent = nullptr;
     UINT64 m_fenceValues[FrameCount] = {};
     UINT m_rtvDescriptorSize = 0;
+    UINT m_dsvDescriptorSize = 0;
+    UINT m_shaderVisibleDescriptorSize = 0;
     UINT m_frameIndex = 0;
+    uint32_t m_width = 0;
+    uint32_t m_height = 0;
     bool m_initialized = false;
     bool m_frameOpen = false;
     const char* m_lastError = "Not initialized";
